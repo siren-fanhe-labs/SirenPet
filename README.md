@@ -194,13 +194,31 @@ python voice_studio/pack_voice.py --id my_voice --name 我的音色 --source D:\
 
 ## Roadmap（后续计划）
 
-- [x] **v1.0.0**：统一 Electron + Spine 4.1 架构、SSE 流式对话 + 按天长期记忆、4 情绪联动、4 种热切 TTS 语音网关、外置音色包热切换与独立 Voice Studio 音色工坊。
-- [ ] **v1.1.0**：Electron 主进程接入标准 **MCP（Model Context Protocol）Client** + **联网搜索 / 城市生活与实时新闻工具**（支持查询实时资讯、天气与本地景点，并保持角色口语风格自然播报）。
-- [ ] **v1.2.0**：读写型 MCP 工具权限确认弹窗、定时主动提醒、Voice Studio 自动 ASR 打标与一键图形化训练面板。
+### 已发布
+- [x] **v1.0.0**：统一 Electron + Spine 4.1 架构、SSE 流式对话 + 按天长期记忆、4 情绪音色与表情联动（含右键可选情绪徽标）、4 种热切 TTS 语音网关、外置音色包热切换、离线 KWS/VAD/ASR 语音唤醒、声纹注册与独立 Voice Studio 音色工坊。
+
+### 近期迭代
+- [ ] **v1.1.0（体验与联网升级）**：
+  - Electron 主进程接入标准 **MCP（Model Context Protocol）Client**，支持联网搜索、天气、地图与实时资讯查询（保持角色自然口语播报）；
+  - **TTS 响应提速**：固定问候/告别语内容指纹缓存（0ms 秒回）、4 情绪参考音频特征内存常驻（切情绪不卡顿）与长回复首句快切；
+  - **KWS 配置化**：支持在 `config.json` 中直接填写中文唤醒词与自定义应答语，启动时自动转换并校验音素表，方便换角色使用。
+- [ ] **v1.2.0（工具生态与音色工坊）**：
+  - 读写型 MCP 工具权限确认弹窗、定时主动提醒与桌面陪伴触发；
+  - Voice Studio 图形化训练面板与自动 ASR 打标；
+  - 可选高性能流式 TTS 后端（如 NVIDIA CUDA 加速插件 / 新一代原生低延迟流式语音模型）。
+
+### 长期愿景（Vision / 探索方向）
+> 欢迎有兴趣的同好在 Issue 中交流想法或一起共建！
+- [ ] **物联网（IoT）与智能家居联动**：通过 Home Assistant / MQTT / MCP 桥接，用自然对话控制灯光、空调、窗帘等智能设备；
+- [ ] **跨端协同（PC + 手机后台）**：推出轻量化手机端 / 移动端入口，支持将家中电脑或手机作为推理与记忆同步后台，随时随地与同一份记忆的角色对话；
+- [ ] **多终端与实体硬件陪伴**：探索接入**智能手表**及 **ESP32 等端侧语音硬件模组（实体毛绒娃娃 / 桌面智能摆件）**，让桌面宠物从屏幕延伸到现实世界。
 
 ---
 
-## 开源与安全说明
+## 致谢与开源安全说明
 
-- 本仓库仅包含代码与脱敏配置模板，**不包含**真实 API Key、个人对话记忆、个人声纹、游戏解包 Spine 素材或语音模型权重（均已在 `.gitignore` 中排除）。
-- 项目代码基于 [MIT License](LICENSE) 开源；涉及的第三方模型与角色相关美术/语音素材版权归原权利方所有，仅供个人学习与技术交流，严禁用于商业用途。
+- **参考与致谢**：
+  - NIKKE 角色 Spine 模型展示与资源组织参考了开源项目 [CatToCat/live2d-game-artifact-gallery (nikke)](https://github.com/CatToCat/live2d-game-artifact-gallery/tree/main/nikke)，在此特别致谢。
+  - 同时感谢 Electron、Spine、GPT-SoVITS、Genie-TTS、sherpa-onnx（KWS / Silero VAD / SenseVoice / 3D-Speaker）等优秀开源生态项目。
+- **隐私与仓库安全**：本仓库仅包含代码与脱敏配置模板，**不包含**真实 API Key、个人对话记忆、个人声纹、游戏解包 Spine 素材或语音模型权重（均已在 `.gitignore` 中排除）。
+- **开源协议与版权声明**：项目代码基于 [MIT License](LICENSE) 开源；涉及的第三方模型与角色相关美术/语音素材版权均归原权利方所有，仅供个人学习与技术交流，严禁用于商业用途。
