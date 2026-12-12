@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob: https: http:"
+  />
+  <title>NIKKE Pet</title>
+  <link rel="stylesheet" href="index.css" />
+</head>
+<body>
+  <canvas id="pet"></canvas>
+  <div id="hud" hidden></div>
+
+  <!-- 聊天面板：默认隐藏，单击角色或右键菜单「打开聊天」呼出 -->
+  <div id="chat" aria-hidden="true" role="dialog" aria-label="聊天">
+    <div class="chat-head">
+      <div class="chat-avatar" id="chat-avatar"><img id="chat-avatar-img" src="assets/model/_icon.png" alt="赛莲" /></div>
+      <div class="chat-title">
+        <div class="chat-name"><span id="chat-name">赛莲</span> <span class="chat-tag">SIREN</span></div>
+        <div class="chat-status"><i></i>在线 · 战术通讯</div>
+      </div>
+      <div class="chat-tools">
+        <button id="chat-clear" class="chat-icon" type="button" title="清空记录">清空</button>
+        <button id="chat-close" class="chat-icon" type="button" title="收起面板">✕</button>
+      </div>
+    </div>
+
+    <div id="chat-log" class="chat-log"></div>
+
+    <form id="chat-form" class="chat-form" autocomplete="off">
+      <textarea id="chat-text" rows="1" placeholder="对她说点什么…"></textarea>
+      <button id="chat-send" type="submit" title="发送">发送</button>
+    </form>
+  </div>
+
+  <script src="src/spine-player.js"></script>
+  <script src="src/pet-core.js"></script>
+  <script src="src/chat.js"></script>
+</body>
+</html>

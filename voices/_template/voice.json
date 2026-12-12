@@ -1,0 +1,30 @@
+{
+  "id": "example_voice",
+  "name": "示例音色",
+  "language": "zh",
+  "version": "v2proplus",
+  "onnx_dir": "onnx",
+  "native_weights": {
+    "ckpt": "",
+    "pth": ""
+  },
+  "default_emotion": "neutral",
+  "ref_audio": {
+    "neutral": {
+      "path": "ref_audio/neutral.wav",
+      "prompt_text": "请在这里填写参考音频对应的准确台词。"
+    },
+    "happy": {
+      "path": "ref_audio/happy.wav",
+      "prompt_text": "请在这里填写开心情绪参考音频的准确台词。"
+    },
+    "sad": {
+      "path": "ref_audio/sad.wav",
+      "prompt_text": "请在这里填写难过情绪参考音频的准确台词。"
+    },
+    "angry": {
+      "path": "ref_audio/angry.wav",
+      "prompt_text": "请在这里填写生气情绪参考音频的准确台词。"
+    }
+  }
+}

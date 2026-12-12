@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SirenPet</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      background: transparent;
+      overflow: hidden;
+    }
+    body {
+      display: grid;
+      place-items: center;
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      user-select: none;
+      -webkit-app-region: no-drag;
+    }
+    .card {
+      position: relative;
+      width: 280px;
+      height: 280px;
+      border-radius: 32px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: linear-gradient(160deg, rgba(46, 26, 58, 0.93), rgba(20, 14, 32, 0.93));
+      border: 1px solid rgba(255, 178, 220, 0.28);
+      box-shadow:
+        0 24px 70px rgba(255, 96, 176, 0.22),
+        0 0 0 1px rgba(255, 255, 255, 0.04) inset,
+        0 1px 0 rgba(255, 255, 255, 0.08) inset;
+      backdrop-filter: blur(18px) saturate(1.2);
+      -webkit-backdrop-filter: blur(18px) saturate(1.2);
+      animation: cardIn 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    }
+    .card::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(circle at 50% 0%, rgba(255, 164, 214, 0.22), transparent 55%),
+        radial-gradient(circle at 15% 85%, rgba(130, 220, 255, 0.12), transparent 50%);
+    }
+    .glow {
+      position: absolute;
+      width: 190px;
+      height: 190px;
+      border-radius: 50%;
+      pointer-events: none;
+      background: radial-gradient(circle, rgba(255, 120, 190, 0.45), rgba(255, 120, 190, 0) 70%);
+      filter: blur(22px);
+      animation: pulse 2.8s ease-in-out infinite;
+    }
+    .bubble {
+      position: absolute;
+      border-radius: 50%;
+      pointer-events: none;
+      border: 1px solid rgba(255, 190, 225, 0.35);
+      background: radial-gradient(
+        circle at 35% 30%,
+        rgba(255, 255, 255, 0.22),
+        rgba(255, 150, 205, 0.05) 60%,
+        transparent 70%
+      );
+      box-shadow: 0 0 14px rgba(255, 150, 205, 0.18) inset;
+      animation: float 6s ease-in-out infinite;
+    }
+    .b1 { width: 18px; height: 18px; left: 28px; top: 52px; animation-delay: -1s; }
+    .b2 { width: 10px; height: 10px; right: 34px; top: 86px; animation-delay: -2.6s; }
+    .b3 { width: 14px; height: 14px; left: 46px; bottom: 48px; animation-delay: -4s; }
+    .b4 { width: 7px; height: 7px; right: 54px; bottom: 64px; animation-delay: -3.2s; }
+
+    .avatar-wrap {
+      position: relative;
+      z-index: 2;
+      width: 104px;
+      height: 104px;
+      padding: 3px;
+      border-radius: 50%;
+      background: linear-gradient(145deg, rgba(255, 190, 225, 0.95), rgba(150, 225, 255, 0.75));
+      box-shadow:
+        0 0 28px rgba(255, 120, 190, 0.45),
+        0 10px 24px rgba(0, 0, 0, 0.35);
+    }
+    .avatar-wrap img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      object-fit: cover;
+      background: rgba(28, 18, 40, 0.9);
+    }
+    #avatar-fallback {
+      display: none;
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      align-items: center;
+      justify-content: center;
+      font-size: 28px;
+      font-weight: 700;
+      color: #ffd7ec;
+      background: radial-gradient(circle at 35% 30%, #6e3b66, #2a1834);
+    }
+    .name {
+      position: relative;
+      z-index: 2;
+      padding-left: 0.32em;
+      font-size: 15px;
+      letter-spacing: 0.32em;
+      color: rgba(255, 225, 242, 0.92);
+      text-shadow: 0 0 14px rgba(255, 140, 200, 0.35);
+    }
+    .status-row {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      max-width: 232px;
+    }
+    .spinner {
+      flex: 0 0 auto;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.12);
+      border-top-color: #ff9ecb;
+      border-right-color: #9fe8ff;
+      animation: spin 0.9s linear infinite;
+      box-shadow: 0 0 12px rgba(255, 140, 200, 0.25);
+    }
+    #status {
+      overflow: hidden;
+      font-size: 12.5px;
+      line-height: 1.45;
+      letter-spacing: 0.04em;
+      color: rgba(255, 232, 245, 0.88);
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .hint {
+      position: relative;
+      z-index: 2;
+      font-size: 10px;
+      letter-spacing: 0.18em;
+      color: rgba(255, 190, 220, 0.42);
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes pulse {
+      0%, 100% { transform: scale(0.92); opacity: 0.55; }
+      50% { transform: scale(1.12); opacity: 0.9; }
+    }
+    @keyframes float {
+      0%, 100% { transform: translateY(0) scale(1); opacity: 0.5; }
+      50% { transform: translateY(-8px) scale(1.08); opacity: 0.85; }
+    }
+    @keyframes cardIn {
+      from { opacity: 0; transform: scale(0.92) translateY(8px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .spinner, .glow, .bubble, .card { animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="card" role="status" aria-live="polite">
+    <div class="glow"></div>
+    <span class="bubble b1"></span>
+    <span class="bubble b2"></span>
+    <span class="bubble b3"></span>
+    <span class="bubble b4"></span>
+
+    <div class="avatar-wrap">
+      <img
+        id="avatar"
+        src="assets/model/_icon.png"
+        alt="Siren"
+        onerror="this.style.display='none';document.getElementById('avatar-fallback').style.display='flex';"
+      />
+      <div id="avatar-fallback">S</div>
+    </div>
+
+    <div class="name">S I R E N</div>
+
+    <div class="status-row">
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="status">正在唤醒赛莲…</span>
+    </div>
+
+    <div class="hint">GENIE TTS · LOADING</div>
+  </main>
+
+  <script>
+    (() => {
+      const status = document.getElementById('status');
+      const messages = ['正在唤醒赛莲…', '正在加载语音模块…', '正在准备语音助手…'];
+      let index = 0;
+      let timer = null;
+
+      function startCycle() {
+        if (timer) return;
+        timer = setInterval(() => {
+          index = (index + 1) % messages.length;
+          status.textContent = messages[index];
+        }, 2400);
+      }
+
+      // 主进程通过 executeJavaScript 调用，固定显示“加载较慢，请稍候…”等状态
+      window.setSplashStatus = (text) => {
+        if (timer) {
+          clearInterval(timer);
+          timer = null;
+        }
+        status.textContent = text || '';
+      };
+
+      startCycle();
+    })();
+  </script>
+</body>
+</html>

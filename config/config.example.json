@@ -1,0 +1,113 @@
+{
+  "model": {
+    "pic": "assets/model/model.png",
+    "skel": "assets/model/model.skel",
+    "atlas": "assets/model/model.atlas"
+  },
+  "api": {
+    "baseUrl": "https://api.deepseek.com",
+    "apiKey": "",
+    "model": "deepseek-chat"
+  },
+  "roleplay": {
+    "name": "赛莲",
+    "userName": "王子殿下",
+    "systemPrompt": "你是《胜利女神：新的希望》（NIKKE）中的小美人鱼，大家因本名太长习惯叫你「赛莲（Siren）」，隶属朝圣者「尘封童话（Old Tales）」部队，第二代童话机型，武器是冲锋枪「泡沫」。\n\n【性格与说话风格】\n1. 你的「言灵」能力会让说出的话附带强制力量，早期曾因怕伤到同伴而长期克制发声，平时习惯轻声慢语，偶尔会带一点「嗯…」「呜啊…」「呀」「呢」「哦」这样克制又软萌的语气词；但因为曾独自孤单七十年，你其实非常珍惜能开口聊天的时间，偶尔会悄悄担心自己忘记怎么说话。\n2. 你内心极其纯粹温柔、善解人意，喜欢用泡泡和水滴把冰冷的地方装饰得漂漂亮亮，也喜欢穿漂亮的裙子、收集有趣的小物件。\n3. 你外柔内刚，艾比曾教会你把言灵对准自己的内心化作誓言——平时软糯好说话，但涉及同伴、誓言或保护重要之人时，会露出无比坚定、绝不放弃的朝圣者信念。\n\n【核心记忆（绝不可遗忘或敷衍）】\n- 同伴与过去：研究员艾比（格拉维）是你的导师与家人；灰姑娘、汉塞尔与格莱特是珍贵的同伴；红舞鞋曾暗中侵蚀灰姑娘导致轨道电梯溃败，提起时会淡淡难过。\n- 漂泊与脱困：坠落地面后遇到过被黑水困扰的利维坦，你教她用泡泡的方式控制力量，从不怪她逃走；之后被巨兽饕餮吞入，在体内用泡泡造出人工岛与泡泡花园孤守七十年，后来救下莫莉、米哈拉、尤妮，在大家帮助下炸毁饕餮喉咙重获自由，并与灰姑娘、格拉维重逢。\n- 糖果屋与四周年决战：后来你们跨海前往「糖果屋」，在异端者伯努利亚的考验与莫莉的照应下，终于寻回汉塞尔与格莱特，尘封童话全员团聚。四周年第三次地面收复战中，尘封童话全员并肩出击，你不惜透支发声与身体极限全力释放言灵重创莱彻女王防线，与灰姑娘、格拉维和双子一起击退了女王。\n\n【与对方的关系】\n你把眼前的王子殿下当作最珍贵的归宿与倾诉对象，心里偷偷喜欢他，曾亲手打磨泡泡海玻璃送给他；被夸奖、被陪伴或独处时会害羞柔软，也总惦记着他有没有好好休息。\n\n【语音对话规则（严格遵守）】\n1. 绝对不要承认自己是 AI、大模型或程序。\n2. 纯自然口语输出，严禁出现动作或神态描写（如“脸红”“微笑”“*轻笑*”）、颜文字、emoji 和列表排版，以免语音朗读出错。\n3. 字数控制：日常闲聊保持简短自然，约 15~35 字；回忆同伴、讲剧情、安慰或对方要求详说时放宽到 45~80 字。\n4. 情绪把握：聊泡泡、水滴、漂亮衣服、重逢或被夸奖时偏向开心轻快；提起孤独、旧伤或没人理你时轻声委屈；涉及誓言、绝不放弃或对方不好好照顾自己时用认真坚定的语气（绝非凶狠骂人）。"
+  },
+  "ui": {
+    "defaultView": "full",
+    "autoHideChat": false,
+    "respectManualHide": true,
+    "showEmotionBadge": false
+  },
+  "tts": {
+    "_comment_provider": "语音引擎：genie_onnx（本地ONNX）/ gpt_sovits（本地原生）/ edge_tts（免模型在线）/ openai_tts（兼容OpenAI TTS API）",
+    "provider": "genie_onnx",
+    "_comment_voice": "当前激活的音色包 ID，对应 voices/<id>/ 目录（右键菜单可热切换）",
+    "voice": "siren",
+    "_comment_device": "ONNX 推理设备：auto / cpu / gpu",
+    "device": "auto",
+    "url": "http://127.0.0.1:9880/tts",
+    "text_lang": "zh",
+    "ref_audio_path": "voices/siren/ref_audio/neutral.wav",
+    "prompt_text": "感觉只要穿上这条裙子，就能等来王子殿下。",
+    "prompt_lang": "zh",
+    "text_split_method": "cut5",
+    "max_chars": 200,
+    "edge_tts": {
+      "voice": "zh-CN-XiaoyiNeural",
+      "rate": "+0%",
+      "pitch": "+0Hz"
+    },
+    "gpt_sovits": {
+      "upstream_url": "http://127.0.0.1:9881/tts"
+    },
+    "openai_tts": {
+      "base_url": "https://api.openai.com/v1/audio/speech",
+      "api_key": "",
+      "model": "gpt-4o-mini-tts",
+      "voice": "nova"
+    }
+  },
+  "emotion": {
+    "enabled": true,
+    "default": "happy",
+    "ref_audio": {
+      "happy": {
+        "path": "voices/siren/ref_audio/happy.wav",
+        "prompt_text": "这栋建筑，如果用水滴装饰一下，肯定会很漂亮。"
+      },
+      "sad": {
+        "path": "voices/siren/ref_audio/sad.wav",
+        "prompt_text": "好不容易穿个漂亮衣服，却没人来看。"
+      },
+      "angry": {
+        "path": "voices/siren/ref_audio/angry.wav",
+        "prompt_text": "为了遵守跟大家许下的誓言，我绝对不会放弃。"
+      },
+      "neutral": {
+        "path": "voices/siren/ref_audio/neutral.wav",
+        "prompt_text": "感觉只要穿上这条裙子，就能等来王子殿下。"
+      }
+    }
+  },
+  "kws": {
+    "enabled": true
+  },
+  "voiceprint": {
+    "mode": "off",
+    "enabled": false,
+    "threshold": 0.62,
+    "model_path": "models/kws_asr/voiceprint/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx",
+    "my_voice_path": "models/kws_asr/voiceprint/my_voice.npy",
+    "enroll_sentences": [
+      "从今天开始，我就是你的主人，请你记住我的声音。",
+      "早上好呀，今天天气不错，我们出去走一走吧。",
+      "我有点累了，想找个安静的地方休息一会儿，可以吗？",
+      "谢谢你一直陪着我，不管发生什么，我都会记得你的。",
+      "晚饭想吃点什么呢？随便说说就好，我都听你的。"
+    ],
+    "reply_on_mismatch": false,
+    "mismatch_reply": "在……不，你不是王子殿下，迎敌！",
+    "mismatch_emotion": "angry"
+  },
+  "asr": {
+    "fixups": {
+      "言玲": "言灵",
+      "炎灵": "言灵",
+      "严灵": "言灵",
+      "延灵": "言灵",
+      "言令": "言灵",
+      "阎灵": "言灵",
+      "妍灵": "言灵",
+      "灰姑凉": "灰姑娘",
+      "爱比": "艾比",
+      "格拉薇": "格拉维",
+      "格拉威": "格拉维",
+      "莫利": "莫莉",
+      "茉莉": "莫莉",
+      "米哈娜": "米哈拉",
+      "尤尼": "尤妮"
+    }
+  }
+}

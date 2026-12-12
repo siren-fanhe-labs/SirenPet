@@ -1,0 +1,92 @@
+{
+  "name": "siren-pet",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SirenPet: Electron + Spine 4.1 AI Desktop Pet with pluggable local/cloud TTS, voice packs, and optional KWS/ASR voice assistant",
+  "author": "Siren",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:voice": "pyinstaller ../voice_server/build_voice_server.spec --noconfirm --distpath ../voice_server --workpath ../build/voice_server_work",
+    "build:kws": "pyinstaller ../voice_server/build_kws.spec --noconfirm --distpath ../voice_server --workpath ../build/kws_work",
+    "build:enroll": "pyinstaller ../voice_studio/build_enroll.spec --noconfirm --distpath ../voice_studio --workpath ../build/enroll_work",
+    "build": "electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "electron": "^45.2.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.siren.pet",
+    "productName": "SirenPet",
+    "asar": true,
+    "directories": {
+      "output": "../dist"
+    },
+    "files": [
+      "src/**/*",
+      "index.html",
+      "index.css",
+      "splash.html",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../config",
+        "to": "config",
+        "filter": [
+          "config.example.json"
+        ]
+      },
+      {
+        "from": "../voices",
+        "to": "voices"
+      },
+      {
+        "from": "../assets/model",
+        "to": "assets/model"
+      },
+      {
+        "from": "../GenieData",
+        "to": "GenieData"
+      },
+      {
+        "from": "../voice_server/siren_voice_server",
+        "to": "voice_server/siren_voice_server"
+      },
+      {
+        "from": "../voice_server/siren_kws",
+        "to": "voice_server/siren_kws"
+      },
+      {
+        "from": "../models/kws_asr",
+        "to": "models/kws_asr",
+        "filter": [
+          "**/*",
+          "!**/my_voice.npy",
+          "!**/readme.txt",
+          "!**/tools/**"
+        ]
+      }
+    ],
+    "extraFiles": [
+      {
+        "from": "../voice_studio",
+        "to": ".",
+        "filter": [
+          "siren_enroll.exe"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    }
+  }
+}

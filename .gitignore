@@ -1,0 +1,49 @@
+# ===== Secrets & personal data (NEVER commit) =====
+config/config.json
+config/memory.json
+**/my_voice.npy
+SirenPetData/
+
+# ===== Voice packs, models & binary assets (put in releases or local disk) =====
+voices/*
+!voices/_template/
+!voices/_template/**
+assets/model/*
+!assets/model/README.md
+models/
+GenieData/
+*.onnx
+*.bin
+*.pth
+*.ckpt
+*.safetensors
+*.wav
+*.mp3
+*.flac
+
+# ===== Node / Electron / Python / Build =====
+node_modules/
+**/node_modules/
+dist/
+build/
+voice_server/siren_voice_server/
+voice_server/siren_kws/
+voice_studio/siren_enroll/
+logs/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.exe
+*.7z
+*.zip
+*.log
+*_log.txt
+*.bak
+*.bak-*
+*.tmp
+
+# ===== Editor / OS =====
+.commandcode/
+.vscode/
+.DS_Store
+Thumbs.db
