@@ -1,6 +1,8 @@
 # SirenPet
 
-轻量级 **Electron + Spine 4.1 AI 桌面宠物**，支持流式对话、按天长期日记记忆、情绪表情与音色联动、**4 种可热切换 TTS 语音引擎**、**即插即用外置音色包**、可选离线语音唤醒（KWS / VAD / ASR / 声纹校验）以及独立的 **Voice Studio 音色工坊**。
+> 本人纯正赛莲厨 🫧！本项目基于《胜利女神：妮姬 / 新的希望》（**GODDESS OF VICTORY: NIKKE**）中的「小美人鱼」**赛莲（Siren）**制作，希望能把温柔又坚定的她带到桌面上陪你聊天；同时底层已完整解耦，换上你喜欢的 Spine 4.1 模型与自制音色包，也能轻松改造成任何你的本命角色！
+
+轻量级 **Electron + Spine 4.1 AI 桌面宠物**，支持流式对话、按天长期日记记忆、情绪表情与音色联动（含右键可选情绪徽标）、**4 种可热切换 TTS 语音引擎**、**即插即用外置音色包**、可选离线语音唤醒（KWS / VAD / ASR / 声纹校验）以及独立的 **Voice Studio 音色工坊**。
 
 > **不想自己配环境？** 直接前往本仓库右侧 **[Releases](../../releases)** 下载 **`SirenPet-v1.0.0-win-x64.zip`**（Windows 开箱即用完整离线版）：解压后在 `resources/config/config.json` 填入自己的大模型 `apiKey`，双击 `SirenPet.exe` 即可直接启动！
 
