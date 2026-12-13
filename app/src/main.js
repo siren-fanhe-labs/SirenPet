@@ -78,6 +78,43 @@ function ensureUserConfig() {
     if (!fs.existsSync(userConfig) && fs.existsSync(templateConfig)) {
       fs.copyFileSync(templateConfig, userConfig);
       console.log('[config] 已从模板创建用户配置:', userConfig);
+      return;
+    }
+    // 升级兼容：老用户保留旧 config.json 时，无损补齐新版模板中新增的缺失字段（绝不覆盖已有值）
+    if (fs.existsSync(userConfig) && fs.existsSync(templateConfig) && userConfig !== templateConfig) {
+      const tpl = JSON.parse(fs.readFileSync(templateConfig, 'utf8'));
+      const cur = JSON.parse(fs.readFileSync(userConfig, 'utf8'));
+      if (tpl && typeof tpl === 'object' && cur && typeof cur === 'object') {
+        const added = [];
+        for (const [sec, tplVal] of Object.entries(tpl)) {
+          if (!(sec in cur)) {
+            cur[sec] = tplVal;
+            added.push(sec);
+            continue;
+          }
+          if (
+            tplVal &&
+            typeof tplVal === 'object' &&
+            !Array.isArray(tplVal) &&
+            cur[sec] &&
+            typeof cur[sec] === 'object' &&
+            !Array.isArray(cur[sec])
+          ) {
+            for (const [k, v] of Object.entries(tplVal)) {
+              if (!(k in cur[sec])) {
+                cur[sec][k] = v;
+                added.push(`${sec}.${k}`);
+              }
+            }
+          }
+        }
+        if (added.length) {
+          const tmp = `${userConfig}.tmp`;
+          fs.writeFileSync(tmp, `${JSON.stringify(cur, null, 2)}\n`, 'utf8');
+          fs.renameSync(tmp, userConfig);
+          console.log('[config] 已自动补齐新版默认配置项:', added.join(', '));
+        }
+      }
     }
   } catch (err) {
     console.error('[config] 初始化用户配置失败:', err.message);
