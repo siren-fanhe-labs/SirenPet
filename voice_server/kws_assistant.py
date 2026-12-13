@@ -43,6 +43,12 @@ import requests
 import sherpa_onnx
 import sounddevice as sd
 
+_SELF_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SELF_DIR not in sys.path:
+    sys.path.insert(0, _SELF_DIR)
+
+from kws_keywords import resolve_generated_keywords_path, sync_keywords_file
+
 # Windows 打包后的控制台通常是 GBK。即使未来出现无法编码的字符，
 # 也只替换成 "?"，绝不让 print 抛 UnicodeEncodeError 把语音助手整个搞崩。
 for _stream in (sys.stdout, sys.stderr):
@@ -179,13 +185,54 @@ def find_onnx(prefix):
     return hits[0]
 
 
-def build_kws():
-    """加载 KWS：encoder + decoder + joiner + tokens + keywords。"""
+def parse_kws_settings(config):
+    """从 config.json 的 kws 段读取可自定义应答语与唤醒词指纹，缺省回退默认值。"""
+    kws_cfg = (config or {}).get("kws") or {}
+    if not isinstance(kws_cfg, dict):
+        kws_cfg = {}
+
+    wake_reply = str(kws_cfg.get("wake_reply") or "").strip() or WAKE_REPLY
+    exit_reply = str(kws_cfg.get("exit_reply") or "").strip() or EXIT_REPLY
+
+    raw_exit_kw = kws_cfg.get("exit_keywords")
+    if isinstance(raw_exit_kw, list):
+        exit_keywords = tuple(str(x).strip() for x in raw_exit_kw if str(x or "").strip()) or EXIT_KEYWORDS
+    else:
+        exit_keywords = EXIT_KEYWORDS
+
+    raw_timeouts = kws_cfg.get("timeout_replies")
+    if isinstance(raw_timeouts, list):
+        timeout_replies = tuple(str(x).strip() for x in raw_timeouts if str(x or "").strip()) or TIMEOUT_REPLIES
+    else:
+        timeout_replies = TIMEOUT_REPLIES
+
+    raw_keywords = kws_cfg.get("keywords")
+    keywords_fp = json.dumps(raw_keywords, ensure_ascii=False, sort_keys=True) if isinstance(raw_keywords, list) else ""
+
+    return {
+        "wake_reply": wake_reply,
+        "exit_reply": exit_reply,
+        "exit_keywords": exit_keywords,
+        "timeout_replies": timeout_replies,
+        "keywords_fp": keywords_fp,
+    }
+
+
+def build_kws(config=None):
+    """加载 KWS：encoder + decoder + joiner + tokens + keywords（支持 config.kws.keywords 自动生成与回退）。"""
     tokens = os.path.join(KWS_DIR, "tokens.txt")
-    keywords = os.path.join(KWS_DIR, "keywords.txt")
-    for path in (tokens, keywords):
+    default_keywords = os.path.join(KWS_DIR, "keywords.txt")
+    for path in (tokens, default_keywords):
         if not os.path.isfile(path):
             sys.exit(f"[错误] 缺少文件：{path}")
+
+    generated_keywords = resolve_generated_keywords_path(CONFIG_PATH, EXE_ROOT)
+    keywords, _ = sync_keywords_file(
+        config,
+        tokens_path=tokens,
+        default_keywords_path=default_keywords,
+        generated_keywords_path=generated_keywords,
+    )
 
     encoder = find_onnx("encoder")
     decoder = find_onnx("decoder")
@@ -194,23 +241,32 @@ def build_kws():
     print(f"[kws] encoder : {os.path.basename(encoder)}")
     print(f"[kws] decoder : {os.path.basename(decoder)}")
     print(f"[kws] joiner  : {os.path.basename(joiner)}")
-    print(f"[kws] keywords: {os.path.basename(keywords)}")
+    print(f"[kws] keywords: {keywords}")
 
-    return sherpa_onnx.KeywordSpotter(
-        tokens=tokens,
-        encoder=encoder,
-        decoder=decoder,
-        joiner=joiner,
-        keywords_file=keywords,
-        num_threads=2,
-        sample_rate=SAMPLE_RATE,
-        feature_dim=80,
-        max_active_paths=4,
-        keywords_score=1.0,
-        keywords_threshold=0.25,
-        num_trailing_blanks=1,
-        provider="cpu",
-    )
+    def _create(kw_path):
+        return sherpa_onnx.KeywordSpotter(
+            tokens=tokens,
+            encoder=encoder,
+            decoder=decoder,
+            joiner=joiner,
+            keywords_file=kw_path,
+            num_threads=2,
+            sample_rate=SAMPLE_RATE,
+            feature_dim=80,
+            max_active_paths=4,
+            keywords_score=1.0,
+            keywords_threshold=0.25,
+            num_trailing_blanks=1,
+            provider="cpu",
+        )
+
+    try:
+        return _create(keywords)
+    except Exception as exc:
+        if os.path.abspath(keywords) != os.path.abspath(default_keywords):
+            print(f"[kws] 加载自定义唤醒词文件失败({exc})，自动回退默认文件: {default_keywords}")
+            return _create(default_keywords)
+        raise
 
 
 def build_vad():
@@ -349,19 +405,19 @@ def is_meaningless_asr(text):
     return False
 
 
-def is_exit_command(text):
+def is_exit_command(text, exit_keywords=EXIT_KEYWORDS):
     """判断是否为明确的告别/退出意图，避免“不想说再见”或长句里顺口提到而误退出。"""
     clean = normalize_asr_text(text)
     if not clean:
         return False
-    if not any(word in clean for word in EXIT_KEYWORDS):
+    if not any(word in clean for word in exit_keywords):
         return False
     if any(neg in clean for neg in EXIT_NEGATIONS):
         return False
     # 纯短告别（如“再见”“赛莲拜拜”“好了先不聊了”）放行；过长句子只在以告别词收尾时触发
     if len(clean) <= 12:
         return True
-    return any(clean.endswith(word) for word in EXIT_KEYWORDS)
+    return any(clean.endswith(word) for word in exit_keywords)
 
 
 def trigger_action(name):
@@ -595,12 +651,15 @@ def verify_voiceprint(voiceprint, samples):
 # 主流程
 # ---------------------------------------------------------------------------
 def main():
-    kws = build_kws()
+    # 先读取 config.json，支持自定义中文唤醒词与应答语，并支持运行期热更新
+    config = load_config()
+    kws_settings = parse_kws_settings(config)
+    kws_pending_reload = False
+
+    kws = build_kws(config)
     vad = build_vad()
     asr = build_asr()
 
-    # 声纹相关配置支持运行时热更新（右键菜单改模式后无需重启脚本）
-    config = load_config()
     asr_fixups = config.get("asr", {}).get("fixups", {}) or {}
     voiceprint = build_voiceprint(config)
     voiceprint_mode_value = voiceprint_mode(config)
@@ -675,7 +734,7 @@ def main():
 
     def timeout_exit(reason):
         """长时间没人说话：必定先发告别语，再回 IDLE。"""
-        reply = random.choice(TIMEOUT_REPLIES)
+        reply = random.choice(kws_settings["timeout_replies"])
         print(f"[fsm] {reason}，发送告别语并回到 IDLE")
         # 先 POST 再 reset；前端用 event=timeout_exit 直接本地 TTS 播报
         send_to_frontend(reply, bypass_llm=True, event="timeout_exit")
@@ -712,6 +771,10 @@ def main():
                     config_mtime_value = mtime
                     config = load_config()
                     asr_fixups = config.get("asr", {}).get("fixups", {}) or {}
+                    next_kws_settings = parse_kws_settings(config)
+                    if next_kws_settings["keywords_fp"] != kws_settings["keywords_fp"]:
+                        kws_pending_reload = True
+                    kws_settings = next_kws_settings
                     fingerprint = voiceprint_fingerprint(config)
                     v_mtime = voice_file_mtime(config)
                     if fingerprint != voiceprint_fp or v_mtime != voice_mtime_value:
@@ -744,6 +807,15 @@ def main():
                                 "[voiceprint] 检测到声纹文件更新，已热重载："
                                 f"{'已加载模型' if voiceprint is not None else '未加载模型'}"
                             )
+
+            if kws_pending_reload and state is State.IDLE:
+                kws_pending_reload = False
+                try:
+                    kws = build_kws(config)
+                    kws_stream = kws.create_stream()
+                    print("[kws] 检测到 config.json 唤醒词变更，已热重载")
+                except Exception as exc:
+                    print(f"[kws] 唤醒词热重载失败，继续沿用旧实例：{exc}")
 
             try:
                 chunk = audio_queue.get(timeout=0.2)
@@ -836,7 +908,7 @@ def main():
                     continue
 
                 # 1) 先让前端弹窗 + 本地播报问候（bypassLLM，不消耗 token）
-                send_to_frontend(WAKE_REPLY, bypass_llm=True, event="wake")
+                send_to_frontend(kws_settings["wake_reply"], bypass_llm=True, event="wake")
                 # 2) 再播一个唤醒动作
                 trigger_action(WAKE_ACTION)
 
@@ -920,9 +992,14 @@ def main():
                         continue
 
                     # 需求 4：说“再见 / 拜拜 / 不聊了”主动结束对话
-                    if is_exit_command(text):
+                    if is_exit_command(text, kws_settings["exit_keywords"]):
                         print("[fsm] 退出对话")
-                        send_to_frontend(EXIT_REPLY, bypass_llm=True, exit_chat=True, event="exit")
+                        send_to_frontend(
+                            kws_settings["exit_reply"],
+                            bypass_llm=True,
+                            exit_chat=True,
+                            event="exit",
+                        )
                         reset_to_idle()
                         continue
 

@@ -9,7 +9,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, co
 datas = []
 binaries = []
 
-for pkg in ("sounddevice", "sherpa_onnx", "soundfile"):
+for pkg in ("sounddevice", "sherpa_onnx", "soundfile", "pypinyin"):
     try:
         datas += collect_data_files(pkg)
     except Exception:
@@ -25,6 +25,8 @@ hiddenimports += [
     "sherpa_onnx",
     "sounddevice",
     "soundfile",
+    "pypinyin",
+    "kws_keywords",
     "numpy",
     "requests",
     "_sounddevice_data",
