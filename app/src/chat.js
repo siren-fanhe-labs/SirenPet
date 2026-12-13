@@ -112,8 +112,10 @@
       streamResumeLeadMs: 40,
       // 聚合至少多少毫秒 PCM 再建一个 AudioBufferSourceNode，消除碎包咔哒声
       streamMinChunkMs: 160,
-      // 流式切句时的最小送句字数：日常 15~35 字整段自然合成；长回复首段 >= 20 字（约 4~6 秒音频），
-      // 足够掩盖下一段合成耗时，彻底消除句号处等待停顿与短句复读。
+      // 首段快切最小字数：仅第一段满 14 字后遇逗号/分号/句末即先发 TTS（约 2.5~3.5 秒音频，
+      // 足够掩盖下一段合成耗时，同时显著降低长回复开口等待）
+      firstChunkMinChars: 14,
+      // 后续段落的最小送句字数：日常短回复整段自然合成，杜绝短碎片复读与句间停顿
       minChunkChars: 20,
       // 流式期间两个音频块之间的最长等待，超过就当作卡死主动中断
       idleTimeoutMs: 15000,
@@ -845,6 +847,26 @@
     let m;
     while ((m = re.exec(text))) end = m.index + m[0].length;
     return end;
+  }
+
+  /** 返回文本中最后一个子句标点（含逗号/分号/句末）之后的位置，用于超长无句号文本防断词 */
+  function lastClauseEnd(text) {
+    const re = /[，,；;。！？!?\n]+/g;
+    let end = -1;
+    let m;
+    while ((m = re.exec(text))) end = m.index + m[0].length;
+    return end;
+  }
+
+  /** 首段快切：从左向右找第一个累计可朗读字数 >= minChars 的子句/句末边界 */
+  function findFirstQuickCut(text, minChars) {
+    const re = /[，,；;。！？!?\n]+/g;
+    let m;
+    while ((m = re.exec(text))) {
+      const end = m.index + m[0].length;
+      if (countSpeakableChars(text.slice(0, end)) >= minChars) return end;
+    }
+    return -1;
   }
 
   /** 统计有效可朗读字符数（排除纯标点与空白） */
@@ -1713,19 +1735,35 @@
       enqueueVoiceText(streamVoice, chunk);
     };
 
-    // 把已收到的干净文本按句末标点切开，边生成边交给 TTS；
-    // 未达到 minChunkChars 时先攒着与后文合并，杜绝 2~5 字碎片引发复读与句间卡顿。
+    // 把已收到的干净文本按标点切开，边生成边交给 TTS：
+    // - 第一段（speechFrom === 0）满 firstChunkMinChars(14) 字后遇逗号/句末即可先发，降低长回复开口延迟；
+    // - 后续段按句末标点且满 minChunkChars(20) 字再发，杜绝 2~5 字碎片引发复读与句间卡顿。
     const flushSpeech = (force) => {
       while (cleanReply.length > speechFrom) {
         const rest = cleanReply.slice(speechFrom);
-        let cut = lastSentenceEnd(rest);
-        if (cut < 0) {
-          if (!force && rest.length < 60) return;
-          cut = Math.min(rest.length, CONFIG.tts.maxChars);
-        } else if (!force && countSpeakableChars(rest.slice(0, cut)) < CONFIG.tts.minChunkChars) {
-          // 句末虽已出现但太短（例如“好呀！”“嗯。”），等后面的句子一起合发
-          if (rest.length < 60) return;
+        const isFirstChunk = speechFrom === 0;
+        let cut = -1;
+
+        if (!force && isFirstChunk) {
+          cut = findFirstQuickCut(rest, CONFIG.tts.firstChunkMinChars);
+          if (cut < 0) {
+            if (rest.length < 60) return;
+            const fallback = lastClauseEnd(rest.slice(0, CONFIG.tts.maxChars));
+            cut = fallback > 0 ? fallback : Math.min(rest.length, CONFIG.tts.maxChars);
+          }
+        } else {
+          cut = lastSentenceEnd(rest);
+          if (cut < 0) {
+            if (!force && rest.length < 60) return;
+            const limit = rest.slice(0, CONFIG.tts.maxChars);
+            const fallback = !force ? lastClauseEnd(limit) : -1;
+            cut = fallback > 0 ? fallback : Math.min(rest.length, CONFIG.tts.maxChars);
+          } else if (!force && countSpeakableChars(rest.slice(0, cut)) < CONFIG.tts.minChunkChars) {
+            // 句末虽已出现但太短（例如“好呀！”“嗯。”），等后面的句子一起合发
+            if (rest.length < 60) return;
+          }
         }
+
         speechFrom += cut;
         pushSpeechChunk(rest.slice(0, cut));
         if (!force && speechFrom >= cleanReply.length) return;
