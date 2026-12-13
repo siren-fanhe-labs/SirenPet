@@ -69,6 +69,10 @@ class BaseTTSProvider:
     async def switch_voice(self, voice: VoicePack) -> None:
         self.active_voice = voice
 
+    async def prewarm_references(self, voice: VoicePack | None = None) -> int:
+        """可选：后台空闲预提取音色包的全部情绪参考音频特征，返回本次新预热数量。"""
+        return 0
+
     async def shutdown(self) -> None:
         return None
 

@@ -150,9 +150,73 @@ class GenieOnnxProvider(BaseTTSProvider):
         self._tts_player = None
         self._model_manager = None
         self._clear_queue = None
+        self._reference_audio_cls = None
+        self._genie_context = None
         self._loaded_character: str = ""
         self._last_ref_key: tuple[str, str, str, str] | None = None
+        # 记录已缓存参考音频的磁盘文件指纹 (mtime_ns, size)，文件被覆盖时自动失效重建
+        self._ref_file_sigs: dict[str, tuple[int, int]] = {}
         self._providers: list[str] = ["CPUExecutionProvider"]
+
+    @staticmethod
+    def _file_sig(path_str: str) -> tuple[int, int] | None:
+        try:
+            st = Path(path_str).stat()
+            return (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return None
+
+    def _invalidate_if_file_changed(self, resolved_ref: str) -> bool:
+        """检测参考音频 wav 是否被磁盘替换；变化时清理 Genie 内部按路径缓存的旧特征。"""
+        sig = self._file_sig(resolved_ref)
+        prev = self._ref_file_sigs.get(resolved_ref)
+        if prev is not None and sig != prev:
+            if self._reference_audio_cls is not None:
+                cache = getattr(self._reference_audio_cls, "_prompt_cache", None)
+                if cache is not None and resolved_ref in cache:
+                    try:
+                        del cache[resolved_ref]
+                    except Exception:
+                        pass
+            self._ref_file_sigs.pop(resolved_ref, None)
+            if self._last_ref_key and self._last_ref_key[1] == resolved_ref:
+                self._last_ref_key = None
+            return True
+        return False
+
+    def _clear_reference_cache(self) -> None:
+        if self._reference_audio_cls is not None and hasattr(self._reference_audio_cls, "clear_cache"):
+            try:
+                self._reference_audio_cls.clear_cache()
+            except Exception:
+                pass
+        self._ref_file_sigs.clear()
+        self._last_ref_key = None
+
+    def _prepare_reference_sync(self, voice_id: str, ref_path: str, prompt_text: str, ref_lang: str) -> None:
+        """设置并预提取参考音频的全部特征（含 V2ProPlus 的 global_emb），常驻 ReferenceAudio LRU。"""
+        resolved = str(Path(ref_path).resolve())
+        self._invalidate_if_file_changed(resolved)
+        ref_key = (voice_id, resolved, prompt_text, ref_lang)
+        if self._last_ref_key != ref_key:
+            self._genie.set_reference_audio(
+                character_name=voice_id,
+                audio_path=resolved,
+                audio_text=prompt_text,
+                language=ref_lang,
+            )
+            self._last_ref_key = ref_key
+
+        # 主动计算并常驻 V2ProPlus prompt_encoder 特征，避免首次聊到该情绪时临时提取卡顿
+        gsv_model = self._model_manager.get(voice_id) if self._model_manager is not None else None
+        prompt_encoder = getattr(gsv_model, "prompt_encoder", None) if gsv_model is not None else None
+        cur_prompt = getattr(self._genie_context, "current_prompt_audio", None) if self._genie_context is not None else None
+        if prompt_encoder is not None and cur_prompt is not None and hasattr(cur_prompt, "update_global_emb"):
+            cur_prompt.update_global_emb(prompt_encoder=prompt_encoder)
+
+        sig = self._file_sig(resolved)
+        if sig is not None:
+            self._ref_file_sigs[resolved] = sig
 
     def _ensure_imported(self) -> None:
         if self._genie is not None:
@@ -174,9 +238,11 @@ class GenieOnnxProvider(BaseTTSProvider):
 
         import onnxruntime as ort
         import genie_tts as genie
+        from genie_tts.Audio.ReferenceAudio import ReferenceAudio
         from genie_tts.Core.Inference import tts_client
         from genie_tts.Core.TTSPlayer import tts_player
         from genie_tts.ModelManager import model_manager
+        from genie_tts.Utils.Shared import context as genie_context
         from genie_tts.Utils.Utils import clear_queue
 
         _apply_genie_patches()
@@ -193,6 +259,8 @@ class GenieOnnxProvider(BaseTTSProvider):
         self._tts_player = tts_player
         self._model_manager = model_manager
         self._clear_queue = clear_queue
+        self._reference_audio_cls = ReferenceAudio
+        self._genie_context = genie_context
 
     def _load_voice_sync(self, voice: VoicePack) -> None:
         self._ensure_imported()
@@ -209,6 +277,8 @@ class GenieOnnxProvider(BaseTTSProvider):
                     self._genie.unload_character(self._loaded_character)
                 except Exception:
                     pass
+            # 切换音色包后 prompt_encoder 权重已变，必须清空旧音色的 ReferenceAudio 特征缓存
+            self._clear_reference_cache()
 
         print(f"[genie_onnx] 加载音色 id={voice.id} lang={voice.language} dir={voice.onnx_dir}")
         self._genie.load_character(
@@ -246,13 +316,13 @@ class GenieOnnxProvider(BaseTTSProvider):
         if not ref_path or not prompt_text:
             return
         try:
-            self._genie.set_reference_audio(
-                character_name=voice.id,
-                audio_path=ref_path,
-                audio_text=prompt_text,
-                language=voice.language,
+            await asyncio.to_thread(
+                self._prepare_reference_sync,
+                voice.id,
+                ref_path,
+                prompt_text,
+                voice.language,
             )
-            self._last_ref_key = (voice.id, str(Path(ref_path).resolve()), prompt_text, voice.language)
 
             async def _run():
                 async for _ in self._genie.tts_async(
@@ -271,6 +341,43 @@ class GenieOnnxProvider(BaseTTSProvider):
                 self._genie.stop()
             except Exception:
                 pass
+
+    def _prewarm_references_sync(self, voice: VoicePack) -> int:
+        if self._genie is None or self._loaded_character != voice.id:
+            return 0
+        count = 0
+        seen: set[str] = set()
+        for em_key, entry in (voice.ref_audio or {}).items():
+            raw_path = str((entry or {}).get("path") or "").strip()
+            prompt_text = str((entry or {}).get("prompt_text") or "").strip()
+            if not raw_path or not prompt_text:
+                continue
+            p = Path(raw_path).expanduser()
+            if not p.is_file():
+                continue
+            resolved = str(p.resolve())
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+
+            self._invalidate_if_file_changed(resolved)
+            if resolved in self._ref_file_sigs:
+                continue
+            try:
+                self._prepare_reference_sync(voice.id, resolved, prompt_text, voice.language)
+                count += 1
+                print(f"[genie_onnx] 参考情绪特征已常驻: {voice.id}/{em_key} ({p.name})")
+            except IndexError:
+                print(f"[genie_onnx] 参考情绪 {em_key} 触发声调 Bug，已跳过预热")
+            except Exception as exc:  # noqa: BLE001
+                print(f"[genie_onnx] 参考情绪 {em_key} 预热跳过: {exc}")
+        return count
+
+    async def prewarm_references(self, voice: VoicePack | None = None) -> int:
+        target = voice or self.active_voice
+        if target is None or not target.has_onnx:
+            return 0
+        return await asyncio.to_thread(self._prewarm_references_sync, target)
 
     async def switch_voice(self, voice: VoicePack) -> None:
         await asyncio.to_thread(self._load_voice_sync, voice)
@@ -310,16 +417,18 @@ class GenieOnnxProvider(BaseTTSProvider):
         self._tts_client.stop_event.clear()
 
         ref_lang = req.prompt_lang or voice.language
-        ref_key = (voice.id, str(Path(ref_path).resolve()), prompt_text, ref_lang)
-        if self._last_ref_key != ref_key:
+        resolved_ref = str(Path(ref_path).resolve())
+        self._invalidate_if_file_changed(resolved_ref)
+        ref_key = (voice.id, resolved_ref, prompt_text, ref_lang)
+        if self._last_ref_key != ref_key or resolved_ref not in self._ref_file_sigs:
             try:
-                self._genie.set_reference_audio(
-                    character_name=voice.id,
-                    audio_path=ref_path,
-                    audio_text=prompt_text,
-                    language=ref_lang,
+                await asyncio.to_thread(
+                    self._prepare_reference_sync,
+                    voice.id,
+                    resolved_ref,
+                    prompt_text,
+                    ref_lang,
                 )
-                self._last_ref_key = ref_key
             except IndexError:
                 self._last_ref_key = None
                 print("[genie_onnx] 捕获到声调 Bug，跳过该片段")
@@ -359,4 +468,5 @@ class GenieOnnxProvider(BaseTTSProvider):
         info = super().status_info()
         info["providers"] = self._providers
         info["loaded_character"] = self._loaded_character
+        info["cached_ref_audios"] = len(self._ref_file_sigs)
         return info

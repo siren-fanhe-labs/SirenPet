@@ -264,6 +264,26 @@ class VoiceGateway:
             expected_provider = self.provider_name
             expected_voice = self.active_voice_id
 
+            # 1. 优先预热当前音色的全部情绪参考音频特征，常驻内存（消除跨情绪切换卡顿）
+            while self.pending_live_requests > 0:
+                await asyncio.sleep(0.5)
+            if (
+                self.provider_ready
+                and self.provider is not None
+                and self.provider_name == expected_provider
+                and self.active_voice_id == expected_voice
+            ):
+                voice_pack = self.registry.get(self.active_voice_id)
+                async with self.lock:
+                    if (
+                        self.pending_live_requests == 0
+                        and self.provider is not None
+                        and self.provider_name == expected_provider
+                        and self.active_voice_id == expected_voice
+                    ):
+                        await self.provider.prewarm_references(voice_pack)
+
+            # 2. 预热固定话术 WAV 磁盘缓存（已命中则 0ms 跳过）
             for text, emotion in phrases:
                 # 实时对话优先：只要有前台请求在排队，后台预热立即让路
                 while self.pending_live_requests > 0:
