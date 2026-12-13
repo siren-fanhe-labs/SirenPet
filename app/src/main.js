@@ -928,6 +928,7 @@ async function startTtsService() {
     GENIE_CHARACTER: (APP_CONFIG.tts && APP_CONFIG.tts.voice) || 'siren',
     GENIE_LANGUAGE: (APP_CONFIG.tts && APP_CONFIG.tts.text_lang) || 'zh',
     SIREN_CONFIG_PATH: CONFIG_FILE_PATH,
+    SIREN_TTS_CACHE_DIR: path.join(DATA_ROOT, 'tts_cache'),
     SIREN_VOICES_DIR: voicesDir,
     PYTHONIOENCODING: 'utf-8',
     PYTHONUNBUFFERED: '1',

@@ -53,6 +53,7 @@ hiddenimports += [
     "providers.gpt_sovits",
     "providers.edge_tts_provider",
     "providers.openai_tts",
+    "tts_cache",
     "voice_registry",
     "genie_tts.G2P.Chinese.ChineseG2P",
     "genie_tts.G2P.Chinese.ToneSandhi",

@@ -866,13 +866,14 @@
     return { refAudioPath: CONFIG.tts.refAudioPath, promptText: CONFIG.tts.promptText };
   }
 
-  function createVoiceSession(emotion, onEnd) {
+  function createVoiceSession(emotion, onEnd, opts = null) {
     // 不允许多个语音会话叠着播：新会话先物理切断旧的
     if (voiceSession) forceStopVoice('replace');
 
     const session = {
       active: true,
       emotion: emotion || null,
+      cache: !!(opts && opts.cache),
       ref: ttsRefFor(emotion),
       sources: new Set(),
       queue: [],
@@ -964,6 +965,7 @@
           // 1 = 流式、最好质量：服务端合成一句就吐一句
           streaming_mode: 1,
           emotion: session.emotion || '',
+          cache: !!session.cache,
         }),
       });
 
@@ -1005,7 +1007,7 @@
   }
 
   /** 整段播报：唤醒问候 / 告别语等一次性文本；任何情况下都先切断旧语音 */
-  function speakWithVoice(text, onEnd, emotion = null) {
+  function speakWithVoice(text, onEnd, emotion = null, opts = null) {
     // 新的一次播报同样算打断：让还在生成中的旧回复放弃启动语音
     clearAutoHideTimer();
     interactionSeq += 1;
@@ -1019,7 +1021,7 @@
       return;
     }
 
-    const session = createVoiceSession(emotion, onEnd);
+    const session = createVoiceSession(emotion, onEnd, opts);
     session.afterSpeak = afterSpeakCandidates(emotion, text);
     enqueueVoiceText(session, speech);
     session.inputDone = true;
@@ -1958,7 +1960,8 @@
                 }, 1500);
               }
             : undefined,
-          bypassEmotion
+          bypassEmotion,
+          { cache: true }
         );
         return;
       }

@@ -45,7 +45,13 @@ from providers.edge_tts_provider import EdgeTTSProvider
 from providers.genie_onnx import GenieOnnxProvider
 from providers.gpt_sovits import GptSovitsProvider
 from providers.openai_tts import OpenAITTSProvider
-from voice_registry import VoiceRegistry, default_voice_roots
+from tts_cache import (
+    TTSDiskCache,
+    build_cache_key,
+    collect_fixed_phrases,
+    resolve_cache_dir,
+)
+from voice_registry import VoicePack, VoiceRegistry, default_voice_roots
 
 HOST = os.environ.get("GENIE_TTS_HOST", "127.0.0.1")
 PORT = int(os.environ.get("GENIE_TTS_PORT", "9880"))
@@ -142,6 +148,174 @@ class VoiceGateway:
         self.provider_ready: bool = False
         self.provider_error: str = ""
         self.active_voice_id: str = ""
+        self.pending_live_requests: int = 0
+        self._prewarm_task: asyncio.Task[None] | None = None
+        self._fixed_phrase_texts: set[str] = set()
+        self.cache = self._init_cache(self.config)
+        self._refresh_fixed_phrase_index()
+
+    def _init_cache(self, config: dict[str, Any]) -> TTSDiskCache:
+        tts_cfg = config.get("tts") or {}
+        enabled = tts_cfg.get("cache_enabled", True) is not False
+        max_entries = int(tts_cfg.get("cache_max_entries") or 64)
+        cache_dir = resolve_cache_dir(self.repo_root, _resolve_config_path())
+        return TTSDiskCache(cache_dir=cache_dir, max_entries=max_entries, enabled=enabled)
+
+    def _refresh_fixed_phrase_index(self) -> None:
+        phrases = collect_fixed_phrases(self.config)
+        self._fixed_phrase_texts = {text for text, _ in phrases}
+
+    def is_cacheable(self, req: TTSRequest) -> bool:
+        if not self.cache.enabled:
+            return False
+        if req.cache:
+            return True
+        return req.text.strip() in self._fixed_phrase_texts
+
+    def resolve_effective_ref(
+        self,
+        voice_pack: VoicePack | None,
+        emotion: str = "",
+        raw_ref: str = "",
+        raw_prompt: str = "",
+    ) -> tuple[str, str]:
+        """统一解析最终生效的 (ref_audio_abs_path, prompt_text)，确保预热与实时请求命中同一缓存键。"""
+        ref_path = str(raw_ref or "").strip()
+        prompt_text = str(raw_prompt or "").strip()
+        if ref_path:
+            p = Path(ref_path).expanduser()
+            ref_path = str(p.resolve() if p.is_absolute() else (self.repo_root / p).resolve())
+            if Path(ref_path).is_file():
+                if not prompt_text and voice_pack is not None:
+                    _, fallback_prompt = voice_pack.resolve_ref(emotion)
+                    prompt_text = fallback_prompt
+                return ref_path, prompt_text
+
+        emotion_cfg = self.config.get("emotion") or {}
+        default_em = str(emotion_cfg.get("default") or "").strip()
+        em_key = emotion or default_em
+
+        # 优先使用音色包自身映射（热切音色后最权威）
+        if voice_pack is not None:
+            vp_ref, vp_prompt = voice_pack.resolve_ref(em_key)
+            if vp_ref:
+                return vp_ref, (prompt_text or vp_prompt)
+
+        # 回退到 config.json 的 emotion.ref_audio
+        ref_map = emotion_cfg.get("ref_audio") or {}
+        if isinstance(ref_map, dict) and em_key in ref_map and isinstance(ref_map[em_key], dict):
+            cfg_ref = str(ref_map[em_key].get("path") or "").strip()
+            cfg_prompt = str(ref_map[em_key].get("prompt_text") or "").strip()
+            if cfg_ref:
+                p = Path(cfg_ref).expanduser()
+                resolved = str(p.resolve() if p.is_absolute() else (self.repo_root / p).resolve())
+                if Path(resolved).is_file():
+                    return resolved, (prompt_text or cfg_prompt)
+        return "", prompt_text
+
+    def cache_key_for(self, req: TTSRequest) -> str:
+        voice_pack = req.voice or self.registry.get(self.active_voice_id)
+        voice_id = voice_pack.id if voice_pack else self.active_voice_id
+        ref_path, prompt_text = self.resolve_effective_ref(
+            voice_pack, req.emotion, req.ref_audio_path, req.prompt_text
+        )
+        return build_cache_key(
+            provider_name=self.provider_name,
+            voice_id=voice_id,
+            voice_pack=voice_pack,
+            text=req.text,
+            text_lang=req.text_lang,
+            emotion=req.emotion,
+            ref_audio_path=ref_path,
+            prompt_text=prompt_text,
+            prompt_lang=req.prompt_lang or (voice_pack.language if voice_pack else "zh"),
+            config=self.config,
+        )
+
+    def _cancel_prewarm(self) -> None:
+        task = self._prewarm_task
+        if task is not None and not task.done():
+            task.cancel()
+        self._prewarm_task = None
+
+    def schedule_idle_prewarm(self, delay_sec: float = 1.5) -> None:
+        """在启动/切音色就绪后，趁后台空闲异步预生成固定话术缓存，不阻塞启动页与实时对话。"""
+        self._cancel_prewarm()
+        if not self.cache.enabled or not self.provider_ready or self.provider is None:
+            return
+        # 云端按量计费引擎不主动后台预生成，避免白花额度（但首次播报时仍会自然缓存）
+        if self.provider_name == "openai_tts":
+            return
+        self._prewarm_task = asyncio.create_task(self._run_idle_prewarm(delay_sec))
+
+    async def _run_idle_prewarm(self, delay_sec: float) -> None:
+        try:
+            await asyncio.sleep(delay_sec)
+            self.config = load_config()
+            self._refresh_fixed_phrase_index()
+            phrases = collect_fixed_phrases(self.config)
+            if not phrases:
+                return
+
+            tts_cfg = self.config.get("tts") or {}
+            text_lang = str(tts_cfg.get("text_lang") or "zh").strip() or "zh"
+            prompt_lang = str(tts_cfg.get("prompt_lang") or "zh").strip() or "zh"
+            split_method = str(tts_cfg.get("text_split_method") or "cut5").strip() or "cut5"
+            expected_provider = self.provider_name
+            expected_voice = self.active_voice_id
+
+            for text, emotion in phrases:
+                # 实时对话优先：只要有前台请求在排队，后台预热立即让路
+                while self.pending_live_requests > 0:
+                    await asyncio.sleep(0.5)
+
+                if (
+                    not self.provider_ready
+                    or self.provider is None
+                    or self.provider_name != expected_provider
+                    or self.active_voice_id != expected_voice
+                ):
+                    return
+
+                voice_pack = self.registry.get(self.active_voice_id)
+                ref_path, prompt_text = self.resolve_effective_ref(voice_pack, emotion)
+                req = TTSRequest(
+                    text=text,
+                    text_lang=text_lang,
+                    ref_audio_path=ref_path,
+                    prompt_text=prompt_text,
+                    prompt_lang=prompt_lang,
+                    text_split_method=split_method,
+                    streaming_mode=1,
+                    emotion=emotion,
+                    voice=voice_pack,
+                    cache=True,
+                )
+                key = self.cache_key_for(req)
+                if self.cache.has(key):
+                    continue
+
+                t0 = time.perf_counter()
+                buf = bytearray()
+                async with self.lock:
+                    if (
+                        self.pending_live_requests > 0
+                        or self.provider is None
+                        or self.provider_name != expected_provider
+                        or self.active_voice_id != expected_voice
+                    ):
+                        continue
+                    async for chunk in self.provider.synthesize_stream(req):
+                        if chunk:
+                            buf.extend(chunk)
+                if self.cache.put(key, bytes(buf)):
+                    cost_ms = int((time.perf_counter() - t0) * 1000)
+                    print(f'[tts_cache] 后台预热已缓存: "{text[:18]}" ({cost_ms}ms)')
+                await asyncio.sleep(0.1)
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:  # noqa: BLE001
+            print(f"[tts_cache] 后台预热跳过: {exc}")
 
     def _create_provider(self, name: str, config: dict[str, Any]) -> BaseTTSProvider:
         if name == "genie_onnx":
@@ -176,6 +350,7 @@ class VoiceGateway:
         if name not in SUPPORTED_PROVIDERS:
             raise ValueError(f"不支持的 TTS 引擎: {name}，可选: {', '.join(SUPPORTED_PROVIDERS)}")
 
+        self._cancel_prewarm()
         old = self.provider
         if old is not None:
             try:
@@ -184,6 +359,8 @@ class VoiceGateway:
                 pass
 
         self.config = load_config()
+        self.cache = self._init_cache(self.config)
+        self._refresh_fixed_phrase_index()
         self.registry.refresh()
         voice_pack = self.registry.get(self.active_voice_id)
         provider = self._create_provider(name, self.config)
@@ -196,6 +373,7 @@ class VoiceGateway:
             await provider.startup(voice_pack)
             self.provider_ready = True
             print(f"[voice_server] 引擎就绪 provider={name} voice={self.active_voice_id}")
+            self.schedule_idle_prewarm()
         except Exception as exc:  # noqa: BLE001
             self.provider_error = str(exc)
             print(f"[voice_server] 引擎初始化未就绪 ({name}): {exc}")
@@ -208,6 +386,7 @@ class VoiceGateway:
             return self.health_dict()
 
     async def switch_voice(self, voice_id: str) -> dict[str, Any]:
+        self._cancel_prewarm()
         async with self.lock:
             self.registry.refresh()
             pack = self.registry.get(voice_id)
@@ -220,6 +399,7 @@ class VoiceGateway:
             self.provider_ready = True
             self.provider_error = ""
             print(f"[voice_server] 已热切换音色 -> {pack.id} ({pack.name})")
+            self.schedule_idle_prewarm()
             return {
                 "ok": True,
                 "voice": pack.id,
@@ -228,6 +408,7 @@ class VoiceGateway:
             }
 
     async def shutdown(self) -> None:
+        self._cancel_prewarm()
         if self.provider is not None:
             await self.provider.shutdown()
 
@@ -243,6 +424,7 @@ class VoiceGateway:
             "character": self.active_voice_id or "siren",
             "sample_rate": info.get("sample_rate", 32000),
             "voices_count": len(self.registry.list_packs()),
+            "cache": self.cache.stats(),
             "details": info,
         }
 
@@ -361,22 +543,46 @@ async def tts_endpoint(request: Request):
         streaming_mode=int((payload or {}).get("streaming_mode", 1) or 1),
         emotion=str((payload or {}).get("emotion") or "").strip(),
         voice=voice_pack,
+        cache=bool((payload or {}).get("cache", False)),
     )
 
     if gateway.provider is None:
         return JSONResponse(status_code=503, content={"error": "tts provider not initialized"})
 
+    cacheable = gateway.is_cacheable(tts_req)
+    cache_key = gateway.cache_key_for(tts_req) if cacheable else ""
+    if cache_key:
+        cached_wav = gateway.cache.get(cache_key)
+        if cached_wav is not None:
+            print(f'[tts_cache] 命中缓存: "{text[:18]}" ({len(cached_wav)} bytes)')
+            return StreamingResponse(
+                iter([cached_wav]),
+                media_type="audio/wav",
+                headers={"Cache-Control": "no-store", "X-TTS-Cache": "HIT"},
+            )
+
     async def _stream():
-        async with gateway.lock:
-            assert gateway.provider is not None
-            async for chunk in gateway.provider.synthesize_stream(tts_req):
-                if chunk:
-                    yield chunk
+        gateway.pending_live_requests += 1
+        collected = bytearray() if cache_key else None
+        completed = False
+        try:
+            async with gateway.lock:
+                assert gateway.provider is not None
+                async for chunk in gateway.provider.synthesize_stream(tts_req):
+                    if chunk:
+                        if collected is not None:
+                            collected.extend(chunk)
+                        yield chunk
+                completed = True
+        finally:
+            gateway.pending_live_requests = max(0, gateway.pending_live_requests - 1)
+            if completed and cache_key and collected:
+                gateway.cache.put(cache_key, bytes(collected))
 
     return StreamingResponse(
         _stream(),
         media_type="audio/wav",
-        headers={"Cache-Control": "no-store"},
+        headers={"Cache-Control": "no-store", "X-TTS-Cache": "MISS" if cache_key else "BYPASS"},
     )
 
 

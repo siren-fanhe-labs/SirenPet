@@ -22,6 +22,7 @@ class TTSRequest:
     streaming_mode: int = 1
     emotion: str = ""
     voice: VoicePack | None = None
+    cache: bool = False
 
 
 def make_wav_header(
