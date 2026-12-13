@@ -1,10 +1,12 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""KWS 唤醒词配置化转换与校验（中文唤醒词 -> sherpa-onnx ppinyin tokens）。
+"""KWS 唤醒词配置化转换与校验（中文 / 英文 / 中英混排 -> sherpa-onnx tokens）。
 
 支持 config.json 中 kws.keywords 填写：
-  1. 中文唤醒词（推荐）：例如 "赛莲赛莲"、"小美人鱼"、"赛莲赛莲 :1.2 #0.3"
-  2. 原始音素行（高级）：例如 "s ài l ián s ài l ián @赛莲赛莲"、"T IY0 F AA0 @TIFA"
+  1. 中文唤醒词：例如 "赛莲赛莲"、"小美人鱼"、"赛莲赛莲 :1.2 #0.3"
+  2. 英文唤醒词：例如 "Hey Siren"、"Hello Mermaid"（查内置 en.phone 词典，不区分大小写）
+  3. 中英混排：例如 "你好 Siren"、"嗨 Alice"
+  4. 原始音素行（高级）：例如 "s ài l ián s ài l ián @赛莲赛莲"、"T IY0 F AA0 @TIFA"
 
 生成结果原子写入可写数据目录（SirenPetData/kws_keywords.txt），
 逐 token 严格对照 tokens.txt 校验，绝不输出 OOV 导致 KeywordSpotter 启动失败。
@@ -20,9 +22,40 @@ from typing import Any
 # 允许在唤醒词末尾附带 sherpa-onnx 的逐词调参，如 ":1.5" 或 "#0.3"
 _EXTRA_OPT_RE = re.compile(r"(?:^|\s)([:#][+-]?\d+(?:\.\d+)?)")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_ASCII_WORD_RE = re.compile(r"[A-Za-z][A-Za-z']*")
+_SEGMENT_RE = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z][A-Za-z']*")
 
 _JQX_Y_MAP = str.maketrans({"ǖ": "ū", "ǘ": "ú", "ǚ": "ǔ", "ǜ": "ù", "ü": "u"})
 _FALLBACK_VOWEL_MAP = str.maketrans({"ǖ": "ū", "ü": "u"})
+_EN_LEXICON_CACHE: dict[str, dict[str, list[str]]] = {}
+
+
+def load_en_lexicon(tokens_path: str | Path) -> dict[str, list[str]]:
+    """按需懒加载同目录（或 tools/ 下）的 en.phone 英文音素词典。"""
+    base = Path(tokens_path).resolve().parent
+    candidates = (base / "en.phone", base / "tools" / "en.phone")
+    lex_path = next((p for p in candidates if p.is_file()), None)
+    if lex_path is None:
+        return {}
+
+    key = str(lex_path)
+    if key in _EN_LEXICON_CACHE:
+        return _EN_LEXICON_CACHE[key]
+
+    lex: dict[str, list[str]] = {}
+    for line in lex_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = line.strip().split()
+        if len(parts) < 2:
+            continue
+        word = parts[0]
+        if "(" in word:
+            continue
+        upper = word.upper()
+        if upper not in lex:
+            lex[upper] = parts[1:]
+
+    _EN_LEXICON_CACHE[key] = lex
+    return lex
 
 
 def load_token_set(tokens_path: str | Path) -> set[str]:
@@ -108,7 +141,11 @@ def _chinese_to_tokens(phrase: str, token_set: set[str]) -> list[str] | None:
     return out if out else None
 
 
-def convert_keyword_entry(raw_entry: Any, token_set: set[str]) -> tuple[str | None, str]:
+def convert_keyword_entry(
+    raw_entry: Any,
+    token_set: set[str],
+    en_lexicon: dict[str, list[str]] | None = None,
+) -> tuple[str | None, str]:
     """把单条配置转为 keywords.txt 的标准行；返回 (line_or_None, reason)。"""
     raw = str(raw_entry or "").strip()
     if not raw or raw.startswith("#"):
@@ -123,45 +160,64 @@ def convert_keyword_entry(raw_entry: Any, token_set: set[str]) -> tuple[str | No
         if "@" in body:
             left, display = body.split("@", 1)
             toks = left.strip().split()
-            display = display.strip() or "".join(toks)
+            display = re.sub(r"\s+", "_", display.strip()) or "".join(toks)
         else:
             toks = body.split()
             display = "".join(toks)
         pieces = toks + opts + [f"@{display}"]
         return " ".join(pieces), ""
 
-    # 2) 中文唤醒词自动转音素（支持 "中文 @自定义显示名" 或纯 "中文"）
+    # 2) 中文 / 英文 / 中英混排自动转音素（支持 "词组 @自定义显示名"）
     if "@" in body:
         phrase_part, display_part = body.split("@", 1)
         phrase = phrase_part.strip()
-        display = display_part.strip() or phrase
+        display = re.sub(r"\s+", "_", display_part.strip()) or re.sub(r"\s+", "_", phrase)
     else:
         phrase = body
-        display = body
+        display = re.sub(r"\s+", "_", body)
 
-    if not _CJK_RE.search(phrase):
-        return None, f"含无法自动转音素的非中文内容（如需英文/日文请直接按 tokens.txt 写原始音素行）: {raw}"
+    segments = _SEGMENT_RE.findall(phrase)
+    if not segments:
+        return None, f"无法识别有效中文或英文内容: {raw}"
 
-    try:
-        toks = _chinese_to_tokens(phrase, token_set)
-    except Exception as exc:  # noqa: BLE001
-        return None, f"pypinyin 转换失败({raw}): {exc}"
+    toks: list[str] = []
+    for seg in segments:
+        if _CJK_RE.search(seg):
+            try:
+                seg_toks = _chinese_to_tokens(seg, token_set)
+            except Exception as exc:  # noqa: BLE001
+                return None, f"pypinyin 转换失败({raw}): {exc}"
+            if not seg_toks:
+                return None, f"中文片段存在 tokens.txt 不支持的音素({seg}): {raw}"
+            toks.extend(seg_toks)
+        else:
+            lex = en_lexicon or {}
+            phones = lex.get(seg.upper())
+            if not phones:
+                return None, f"英文词 '{seg}' 不在 en.phone 词典中（可改写为原始音素行，如 'T IY0 F AA0 @TIFA'）: {raw}"
+            if not all(ph in token_set for ph in phones):
+                return None, f"英文词 '{seg}' 含 tokens.txt 不支持的音素: {raw}"
+            toks.extend(phones)
 
     if not toks:
-        return None, f"存在 tokens.txt 不支持的音素，已跳过: {raw}"
+        return None, f"无法生成有效音素序列: {raw}"
 
     pieces = toks + opts + [f"@{display}"]
     return " ".join(pieces), ""
 
 
-def build_keywords_content(entries: list[Any], token_set: set[str]) -> tuple[str, list[str]]:
+def build_keywords_content(
+    entries: list[Any],
+    token_set: set[str],
+    en_lexicon: dict[str, list[str]] | None = None,
+) -> tuple[str, list[str]]:
     """批量转换并去重；返回 (keywords_txt_content, warnings)。"""
     lines: list[str] = []
     seen: set[str] = set()
     warnings: list[str] = []
 
     for item in entries:
-        line, err = convert_keyword_entry(item, token_set)
+        line, err = convert_keyword_entry(item, token_set, en_lexicon=en_lexicon)
         if not line:
             if err and err != "空条目":
                 warnings.append(err)
@@ -198,7 +254,11 @@ def sync_keywords_file(
         print(f"[kws] 警告：无法读取 {tokens_path}，回退默认唤醒词文件")
         return default_path, False
 
-    content, warnings = build_keywords_content(raw_keywords, token_set)
+    # 仅在配置含英文字母时才按需加载 12.6 万词 en.phone，纯中文零额外启动耗时
+    needs_en = any(_ASCII_WORD_RE.search(str(item or "")) for item in raw_keywords)
+    en_lexicon = load_en_lexicon(tokens_path) if needs_en else None
+
+    content, warnings = build_keywords_content(raw_keywords, token_set, en_lexicon=en_lexicon)
     for w in warnings:
         print(f"[kws] 唤醒词跳过：{w}")
 

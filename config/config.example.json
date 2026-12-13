@@ -72,7 +72,7 @@
     }
   },
   "kws": {
-    "_comment_keywords": "离线唤醒词列表（支持直接填中文，启动自动转音素并校验写入 SirenPetData/kws_keywords.txt；也支持手写原始音素行）",
+    "_comment_keywords": "离线唤醒词列表（支持中文 / 英文如 'Hey Siren' / 中英混排如 '你好 Siren'，启动与保存后自动转音素热重载；生僻外语可手写原始音素行）",
     "enabled": true,
     "keywords": [
       "赛莲赛莲"
