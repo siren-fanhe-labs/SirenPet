@@ -11,7 +11,7 @@ edge-tts>=6.1.12
 # (Windows GPU DirectML: pip install onnxruntime-directml)
 
 # ===== Optional: Local Voice Assistant (KWS + VAD + SenseVoice ASR + Voiceprint) =====
-# pip install sherpa-onnx sounddevice soundfile numpy requests
+# pip install sherpa-onnx sounddevice soundfile numpy requests pypinyin
 
 # ===== Optional: Voice Studio (Training / ONNX Export) =====
 # Requires PyTorch + genie-tts in a dedicated conversion environment

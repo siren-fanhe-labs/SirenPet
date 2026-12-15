@@ -22,6 +22,8 @@ GenieData/
 *.flac
 
 # ===== Node / Electron / Python / Build =====
+.venv/
+venv/
 node_modules/
 **/node_modules/
 dist/
