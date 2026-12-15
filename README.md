@@ -4,7 +4,9 @@
 
 轻量级 **Electron + Spine 4.1 AI 桌面宠物**，支持流式对话、按天长期日记记忆、情绪表情与音色联动（含右键可选情绪徽标）、**4 种可热切换 TTS 语音引擎**、**即插即用外置音色包**、可选离线语音唤醒（KWS / VAD / ASR / 声纹校验）以及独立的 **Voice Studio 音色工坊**。
 
-> **不想自己配环境？** 直接前往本仓库右侧 **[Releases](../../releases)** 下载最新 Windows 开箱即用整合包（如 **`SirenPet-v1.1.0-win-x64.zip`**）：解压后在 `resources/config/config.json` 填入自己的大模型 `apiKey`，双击 `SirenPet.exe` 即可直接启动！
+> **不想自己配环境？** 直接前往本仓库右侧 **[Releases](../../releases)** 下载最新 Windows 开箱即用整合包（**`SirenPet-v1.1.1-win-x64.zip`**）：解压双击 `SirenPet.exe`，首次启动会自动弹出图形化**「快速设置」**窗口，填入自己的大模型 `apiKey`（或切到本地 Ollama）即可立刻开聊！
+>
+> **想克隆源码自己折腾 / 二创？** 克隆仓库后直接双击根目录 **`快速配置.bat`**（或运行 `powershell -ExecutionPolicy Bypass -File .\setup.ps1`），支持分档一键装依赖；默认角色 Spine 模型可在 Releases 下载轻量 **`SirenPet-starter-assets.zip`**（约 6 MB）放到仓库根目录自动解压。
 
 ---
 
@@ -57,6 +59,8 @@ SirenPet/
 
 ## 环境配置指南（从源码运行）
 
+> **推荐偷懒方式**：双击仓库根目录的 **`快速配置.bat`**（或运行 `powershell -ExecutionPolicy Bypass -File .\setup.ps1`），即可自动检测 Node/Python、启用国内镜像按档安装依赖、自动解压同目录的 `SirenPet-starter-assets.zip` 并生成 `config/config.json`。如需手动安装，请看下方详细步骤。
+
 ### 前置软件要求
 - **操作系统**：Windows 10 / 11（64 位）
 - **Node.js**：推荐 **v20 LTS**（用于运行 Electron 前端）
@@ -105,7 +109,7 @@ pip install genie-tts onnxruntime==1.22.1
 #### 档位 C：可选离线语音唤醒 + ASR 识别 + 声纹校验（`kws_assistant.py`）
 如果只需要打字对话可**完全跳过**本档；需要麦克风语音唤醒时安装：
 ```powershell
-pip install sherpa-onnx sounddevice soundfile numpy requests
+pip install sherpa-onnx sounddevice soundfile numpy requests pypinyin
 ```
 并将对应模型放入 `models/kws_asr/`（或通过环境变量 `SIREN_KWS_MODELS_DIR` 指定路径），然后在 `config/config.json` 中将 `"kws": { "enabled": true }`。
 
