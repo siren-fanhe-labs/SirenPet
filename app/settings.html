@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;"
+  />
+  <title>SirenPet 快速设置</title>
+  <style>
+    :root {
+      --ink: #eef1ff;
+      --dim: #9aa4c4;
+      --accent: #ff86c8;
+      --accent-2: #8fd7ff;
+      --stroke: rgba(255, 255, 255, 0.13);
+      --card: rgba(255, 255, 255, 0.055);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: linear-gradient(155deg, #251d3a 0%, #151223 65%, #110f1d 100%);
+      color: var(--ink);
+      font: 13px/1.55 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+    .shell {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      padding: 14px 18px 14px;
+      gap: 12px;
+    }
+    .titlebar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      -webkit-app-region: drag;
+      padding-bottom: 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+    }
+    .avatar {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      overflow: hidden;
+      background: conic-gradient(from 140deg, #ff86c8, #a78bfa, #8fd7ff, #ff86c8);
+      box-shadow: 0 0 12px rgba(255, 134, 200, 0.45);
+      flex: none;
+    }
+    .avatar img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .title-text {
+      flex: 1;
+      min-width: 0;
+    }
+    .title-main {
+      font-size: 14px;
+      font-weight: 700;
+      background: linear-gradient(90deg, #ffd0ea, #b9e6ff);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .title-sub {
+      font-size: 11px;
+      color: var(--dim);
+    }
+    .close-btn {
+      -webkit-app-region: no-drag;
+      border: 1px solid var(--stroke);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--dim);
+      width: 28px;
+      height: 28px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 13px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .close-btn:hover {
+      background: rgba(255, 118, 136, 0.25);
+      color: #fff;
+    }
+    .banner {
+      display: none;
+      padding: 8px 12px;
+      border-radius: 12px;
+      background: rgba(255, 134, 200, 0.14);
+      border: 1px solid rgba(255, 134, 200, 0.35);
+      color: #ffd9ee;
+      font-size: 12px;
+    }
+    .banner.show { display: block; }
+    .body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding-right: 2px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--stroke);
+      border-radius: 14px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card-title {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      color: #d7deff;
+    }
+    .presets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .preset {
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.05);
+      color: #cfd7f6;
+      font: inherit;
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .preset:hover, .preset.active {
+      background: rgba(255, 134, 200, 0.2);
+      border-color: rgba(255, 134, 200, 0.55);
+      color: #fff;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    label {
+      font-size: 11px;
+      color: var(--dim);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .input-wrap {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    input[type="text"], input[type="password"], textarea {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(10, 8, 18, 0.55);
+      color: var(--ink);
+      font: inherit;
+      font-size: 12.5px;
+      outline: none;
+      user-select: text;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    input:focus, textarea:focus {
+      border-color: rgba(255, 134, 200, 0.58);
+      box-shadow: 0 0 0 3px rgba(255, 134, 200, 0.12);
+    }
+    textarea {
+      resize: vertical;
+      min-height: 54px;
+      max-height: 96px;
+      line-height: 1.45;
+    }
+    .mini-btn {
+      flex: none;
+      padding: 6px 10px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.07);
+      color: #dce3ff;
+      font: inherit;
+      font-size: 11.5px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+    .mini-btn:hover:not(:disabled) {
+      background: rgba(143, 215, 255, 0.2);
+      border-color: rgba(143, 215, 255, 0.5);
+      color: #fff;
+    }
+    .mini-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .toggle-label input {
+      accent-color: #ff86c8;
+      width: 14px;
+      height: 14px;
+      cursor: pointer;
+    }
+    .hint {
+      font-size: 11px;
+      color: var(--dim);
+      line-height: 1.45;
+    }
+    .status-line {
+      min-height: 18px;
+      font-size: 11.5px;
+      color: var(--dim);
+    }
+    .status-line.ok { color: #7ef2ba; }
+    .status-line.err { color: #ff9ba9; }
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.09);
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+    }
+    .btn-primary {
+      padding: 8px 18px;
+      border: 0;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #ff86c8, #9a7bff);
+      color: #fff;
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 6px 16px rgba(255, 134, 200, 0.28);
+      transition: transform 0.12s, box-shadow 0.15s, opacity 0.15s;
+    }
+    .btn-primary:hover:not(:disabled) {
+      transform: translateY(-1px);
+      box-shadow: 0 8px 20px rgba(255, 134, 200, 0.42);
+    }
+    .btn-primary:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .btn-ghost {
+      padding: 8px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--stroke);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--dim);
+      font: inherit;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .btn-ghost:hover {
+      background: rgba(255, 255, 255, 0.12);
+      color: #fff;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="titlebar">
+      <div class="avatar"><img src="assets/model/_icon.png" alt="Siren" /></div>
+      <div class="title-text">
+        <div class="title-main">SirenPet 快速设置</div>
+        <div class="title-sub" id="config-path-hint">保存后立即热生效，无需重启</div>
+      </div>
+      <button class="close-btn" id="btn-close" type="button" title="关闭">✕</button>
+    </div>
+
+    <div class="banner" id="first-run-banner">
+      🫧 欢迎来到赛莲的泡泡花园！填入你自己的大模型 API Key（或切到本地 Ollama），点击下方「保存并立即生效」就能直接开聊啦~
+    </div>
+
+    <div class="body">
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">1. 大模型对话接口（OpenAI 兼容）</span>
+          <button class="mini-btn" id="btn-test-api" type="button">测试连通</button>
+        </div>
+
+        <div class="presets" id="api-presets">
+          <button class="preset" type="button" data-url="https://api.deepseek.com" data-model="deepseek-chat">DeepSeek</button>
+          <button class="preset" type="button" data-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4-flash">智谱 GLM</button>
+          <button class="preset" type="button" data-url="https://api.siliconflow.cn/v1" data-model="Qwen/Qwen2.5-7B-Instruct">硅基流动</button>
+          <button class="preset" type="button" data-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI</button>
+          <button class="preset" type="button" data-url="http://127.0.0.1:11434/v1" data-model="qwen2.5:7b">本地 Ollama</button>
+        </div>
+
+        <div class="row-2">
+          <div class="field">
+            <label for="api-base-url">Base URL</label>
+            <input id="api-base-url" type="text" placeholder="https://api.deepseek.com" />
+          </div>
+          <div class="field">
+            <label for="api-model">模型名称 (Model)</label>
+            <input id="api-model" type="text" placeholder="deepseek-chat" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="api-key">API Key（本地 Ollama 可留空）</label>
+          <div class="input-wrap">
+            <input id="api-key" type="password" placeholder="sk-..." />
+            <button class="mini-btn" id="btn-toggle-key" type="button">显示</button>
+          </div>
+        </div>
+
+        <div class="status-line" id="api-test-status"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">2. 称呼与离线语音唤醒（KWS）</span>
+          <label class="toggle-label">
+            <input id="kws-enabled" type="checkbox" />
+            <span>启用离线唤醒</span>
+          </label>
+        </div>
+
+        <div class="row-2">
+          <div class="field">
+            <label for="user-name">对你的称呼</label>
+            <input id="user-name" type="text" placeholder="王子殿下" />
+          </div>
+          <div class="field">
+            <label for="kws-wake-reply">唤醒问候语</label>
+            <input id="kws-wake-reply" type="text" placeholder="在的，王子殿下！" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="kws-keywords">
+            <span>唤醒词列表（每行一个，支持中文 / 英文 / 混排）</span>
+          </label>
+          <textarea id="kws-keywords" placeholder="赛莲赛莲&#10;Hey Siren"></textarea>
+          <div class="hint">修改后约 2 秒自动转换音素并热重载（如「赛莲赛莲」「Hey Siren」「你好 Siren」）。</div>
+        </div>
+
+        <div class="field">
+          <label for="kws-exit-reply">告别应答语</label>
+          <input id="kws-exit-reply" type="text" placeholder="王子殿下再见，赛莲会想你的！" />
+        </div>
+      </section>
+    </div>
+
+    <div class="footer">
+      <button class="mini-btn" id="btn-open-config" type="button">打开 config.json 所在目录</button>
+      <div class="actions">
+        <button class="btn-ghost" id="btn-cancel" type="button">取消</button>
+        <button class="btn-primary" id="btn-save" type="button">保存并立即生效</button>
+      </div>
+    </div>
+  </div>
+  <script src="src/settings.js"></script>
+</body>
+</html>

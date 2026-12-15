@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, Menu, screen, protocol, net, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, screen, protocol, net, dialog, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -484,6 +484,9 @@ let softShowTimer = null;
 let hardShowTimer = null;
 let splashWindow = null;
 let splashStatusText = null;
+let settingsWindow = null;
+let settingsIsFirstRun = false;
+let firstRunPrompted = false;
 let ttsProcess = null;
 let kwsProcess = null;
 
@@ -600,6 +603,77 @@ function setSplashStatus(text) {
   applySplashStatus();
 }
 
+function closeSettingsWindow() {
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    try {
+      settingsWindow.close();
+    } catch {
+      /* 忽略 */
+    }
+  }
+  settingsWindow = null;
+}
+
+function isLocalEndpoint(baseUrl) {
+  const val = String(baseUrl || '').trim().toLowerCase();
+  return /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(?::\d+)?(\/|$)/.test(val);
+}
+
+function needsApiKeySetup() {
+  const api = APP_CONFIG.api || {};
+  const key = String(api.apiKey || '').trim();
+  if (key) return false;
+  if (isLocalEndpoint(api.baseUrl)) return false;
+  return true;
+}
+
+function resolveChatEndpoint(baseUrl) {
+  const base = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!base) return '';
+  if (/\/chat\/completions$/i.test(base)) return base;
+  if (/\/v1$/i.test(base)) return `${base}/chat/completions`;
+  return `${base}/v1/chat/completions`;
+}
+
+function openSettingsWindow(isFirstRun = false) {
+  settingsIsFirstRun = !!isFirstRun;
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.show();
+    settingsWindow.focus();
+    return;
+  }
+
+  settingsWindow = new BrowserWindow({
+    width: 540,
+    height: 615,
+    frame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    center: true,
+    alwaysOnTop: true,
+    backgroundColor: '#151223',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'settings-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  settingsWindow.setMenu(null);
+  settingsWindow.loadURL('pet://app/settings.html');
+  settingsWindow.once('ready-to-show', () => {
+    if (settingsWindow && !settingsWindow.isDestroyed()) {
+      settingsWindow.show();
+      settingsWindow.focus();
+    }
+  });
+  settingsWindow.on('closed', () => {
+    settingsWindow = null;
+  });
+}
+
 /** 页面、模型、TTS 都就绪后才显示窗口；超时则强制显示并提示 */
 function maybeShowWindow() {
   if (windowShown || !win || win.isDestroyed()) return;
@@ -621,6 +695,14 @@ function maybeShowWindow() {
   win.show();
   win.setAlwaysOnTop(true, 'screen-saver');
   console.log('[startup] 窗口已显示');
+
+  // 首次启动且未填写云端 API Key 时，自动弹出图形化快速设置窗口引导配置
+  if (!firstRunPrompted && needsApiKeySetup()) {
+    firstRunPrompted = true;
+    setTimeout(() => {
+      if (win && !win.isDestroyed()) openSettingsWindow(true);
+    }, 450);
+  }
 
   if (startupError) {
     logMain(`[startup] ${startupError}`);
@@ -1256,6 +1338,7 @@ function createWindow() {
   win.on('closed', () => {
     stopDrag();
     closeSplash();
+    closeSettingsWindow();
     win = null;
   });
 }
@@ -1328,6 +1411,123 @@ ipcMain.on('config:get', (e) => {
 // 长期记忆读写（renderer 沙箱里没有 fs，只能走主进程）
 ipcMain.handle('memory:read', () => readMemory());
 ipcMain.handle('memory:write', (_e, data) => writeMemory(data));
+
+// 快速设置窗口 IPC：读取 / 保存并热生效 / 测试 API 连通 / 打开配置目录
+ipcMain.handle('settings:load', () => {
+  let raw = APP_CONFIG;
+  try {
+    raw = JSON.parse(fs.readFileSync(CONFIG_FILE_PATH, 'utf8')) || APP_CONFIG;
+  } catch {
+    /* 使用内存配置兜底 */
+  }
+  return {
+    config: raw,
+    configPath: CONFIG_FILE_PATH,
+    isFirstRun: settingsIsFirstRun,
+  };
+});
+
+ipcMain.handle('settings:save', (_e, patch) => {
+  try {
+    const raw = JSON.parse(fs.readFileSync(CONFIG_FILE_PATH, 'utf8')) || {};
+    const prevKwsEnabled = !!(raw.kws && raw.kws.enabled !== false);
+    const nextPatch = patch && typeof patch === 'object' ? patch : {};
+
+    for (const sec of ['api', 'roleplay', 'kws']) {
+      if (nextPatch[sec] && typeof nextPatch[sec] === 'object') {
+        if (!raw[sec] || typeof raw[sec] !== 'object') raw[sec] = {};
+        Object.assign(raw[sec], nextPatch[sec]);
+        if (!APP_CONFIG[sec] || typeof APP_CONFIG[sec] !== 'object') APP_CONFIG[sec] = {};
+        Object.assign(APP_CONFIG[sec], nextPatch[sec]);
+      }
+    }
+
+    writeConfigFile(raw);
+
+    const nextKwsEnabled = !!(APP_CONFIG.kws && APP_CONFIG.kws.enabled !== false);
+    if (nextKwsEnabled !== prevKwsEnabled) {
+      setKwsEnabled(nextKwsEnabled);
+    }
+
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('config:updated', {
+        changed: 'settings',
+        api: APP_CONFIG.api,
+        roleplay: APP_CONFIG.roleplay,
+        kws: APP_CONFIG.kws,
+        ui: APP_CONFIG.ui,
+        emotion: APP_CONFIG.emotion,
+        tts: APP_CONFIG.tts,
+        voiceprint: APP_CONFIG.voiceprint,
+      });
+    }
+    logMain('[settings] 已保存快速设置并热同步到前端');
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('settings:test-api', async (_e, apiCfg) => {
+  const endpoint = resolveChatEndpoint(apiCfg && apiCfg.baseUrl);
+  if (!endpoint) return { ok: false, error: 'Base URL 为空' };
+  const apiKey = String((apiCfg && apiCfg.apiKey) || '').trim();
+  const model = String((apiCfg && apiCfg.model) || '').trim();
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const body = {
+    messages: [{ role: 'user', content: 'Hi' }],
+    max_tokens: 4,
+    stream: false,
+  };
+  if (model) body.model = model;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  const t0 = Date.now();
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const latencyMs = Date.now() - t0;
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      let detail = txt.slice(0, 140);
+      try {
+        const j = JSON.parse(txt);
+        detail = (j && ((j.error && j.error.message) || j.message)) || detail;
+      } catch {
+        /* 保持纯文本 */
+      }
+      return { ok: false, error: `HTTP ${res.status}${detail ? `：${detail}` : ''}` };
+    }
+    const data = await res.json().catch(() => ({}));
+    return { ok: true, latencyMs, model: (data && data.model) || model };
+  } catch (err) {
+    const msg = err && err.name === 'AbortError' ? '请求超时（12s）' : (err && err.message) || String(err);
+    return { ok: false, error: msg };
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+ipcMain.handle('settings:open-config-file', () => {
+  try {
+    if (fs.existsSync(CONFIG_FILE_PATH)) shell.showItemInFolder(CONFIG_FILE_PATH);
+    else shell.openPath(path.dirname(CONFIG_FILE_PATH));
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+ipcMain.on('settings:close', () => {
+  closeSettingsWindow();
+});
 
 ipcMain.on('pet:drag-start', startDrag);
 ipcMain.on('pet:drag-end', stopDrag);
@@ -1718,6 +1918,10 @@ function buildMenu(fromRightClick) {
       type: 'checkbox',
       checked: chatVisible,
       click: () => toggleChat(),
+    });
+    items.push({
+      label: '快速设置…',
+      click: () => openSettingsWindow(false),
     });
     items.push({ type: 'separator' });
 

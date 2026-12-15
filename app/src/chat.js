@@ -27,7 +27,13 @@
   }
 
   /** 用户称呼：来自 config/config.json 的 roleplay.userName */
+  const baseSystemPrompt =
+    roleplay.systemPrompt || '你现在是赛莲（Siren）。请用简短、活泼、带语气词的口吻回复，绝对不要承认自己是AI。';
   const userName = roleplay.userName || '指挥官';
+
+  function buildSystemPrompt(nameForUser) {
+    return `${baseSystemPrompt}\n注意：你平时称呼我为“${nameForUser || '指挥官'}”。`;
+  }
 
   const CONFIG = {
     // ---- 来自 config/config.json: api ----
@@ -48,9 +54,7 @@
       (window.appConfig && window.appConfig.model && window.appConfig.model.avatar) ||
       'assets/model/_icon.png',
     // systemPrompt 末尾自动追加称呼，保证模型知道该怎么叫用户
-    systemPrompt:
-      `${roleplay.systemPrompt || '你现在是赛莲（Siren）。请用简短、活泼、带语气词的口吻回复，绝对不要承认自己是AI。'}` +
-      `\n注意：你平时称呼我为“${userName}”。`,
+    systemPrompt: buildSystemPrompt(userName),
 
     // 滑动窗口：只保留最近 10 轮（20 条 user/assistant），更早的提炼成日记
     historyLimit: 20,
@@ -1931,6 +1935,23 @@
         if (tts.prompt_text != null) CONFIG.tts.promptText = tts.prompt_text;
         if (cfg.changed === 'tts') {
           console.log(`[config] TTS 配置已热更新：provider=${tts.provider || ''} voice=${tts.voice || ''}`);
+        }
+      }
+      const api = (cfg && cfg.api) || null;
+      if (api) {
+        if (api.baseUrl !== undefined) CONFIG.apiUrl = resolveEndpoint(api.baseUrl);
+        if (api.apiKey !== undefined) CONFIG.apiKey = String(api.apiKey || '');
+        if (api.model !== undefined) CONFIG.model = String(api.model || '');
+        if (cfg.changed === 'settings') {
+          console.log(`[config] API 配置已热更新：model=${CONFIG.model || '(默认)'}`);
+        }
+      }
+      const rp = (cfg && cfg.roleplay) || null;
+      if (rp && typeof rp.userName === 'string' && rp.userName.trim()) {
+        CONFIG.userName = rp.userName.trim();
+        CONFIG.systemPrompt = buildSystemPrompt(CONFIG.userName);
+        if (history[0] && history[0].role === 'system') {
+          history[0].content = CONFIG.systemPrompt;
         }
       }
       const ui = (cfg && cfg.ui) || null;

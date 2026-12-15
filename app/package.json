@@ -28,6 +28,7 @@
       "index.html",
       "index.css",
       "splash.html",
+      "settings.html",
       "package.json"
     ],
     "extraResources": [
