@@ -61,6 +61,64 @@ SirenPet/
 
 > **推荐偷懒方式**：双击仓库根目录的 **`快速配置.bat`**（或运行 `powershell -ExecutionPolicy Bypass -File .\setup.ps1`），即可自动检测 Node/Python、启用国内镜像按档安装依赖、自动解压同目录的 `SirenPet-starter-assets.zip` 并生成 `config/config.json`。如需手动安装，请看下方详细步骤。
 
+### 从 git clone 开始：最简配置流程
+
+```powershell
+git clone https://github.com/siren-fanhe-labs/SirenPet.git
+cd SirenPet
+git checkout develop    # 或切换到目标版本分支，如 release/v1.1.1
+```
+
+**0. 前置安装**
+- **Node.js 20 LTS**
+- **Python 3.10 ~ 3.12**（尽量别用 3.14，也不要用 Anaconda base 环境）
+  - 推荐新建独立环境：`conda create -n sirenpet python=3.11 -y`，然后 `conda activate sirenpet`
+  - 如果没有激活任何 Conda 环境，配置脚本会自动在仓库根目录创建 `.venv`
+
+**1. 准备默认 Spine 模型（二选一）**
+- 前往 Releases 下载 `SirenPet-starter-assets.zip` 放到仓库根目录（脚本会自动解压到 `assets/model/`）
+- 或把你自己的 Spine 4.1 模型（`model.skel` / `model.atlas` / `model.png` / 可选 `_icon.png`）放入 `assets/model/`
+
+**2. 双击 `快速配置.bat`（或运行 `powershell -ExecutionPolicy Bypass -File .\setup.ps1`）**
+
+按提示选择国内镜像和安装档位：
+- **档位 `1`（最省事，推荐先试）**：安装 `edge_tts` 在线语音，免显卡、免本地模型；脚本会自动把 `tts.provider` 设为 `edge_tts` 并关闭 KWS
+- **档位 `2`**：本地离线 ONNX（`genie_onnx`），需额外准备 `GenieData/` 与 `voices/siren/`（Git 不包含，可从完整 Release 整合包复制或自行准备）
+- **档位 `3`**：本地 ONNX + 离线语音唤醒，还需准备 `models/kws_asr/` 以及麦克风
+- **档位 `0`**：跳过依赖安装，只解压模型并生成配置
+- 大模型预设可先选 `0` 留空，首次启动时会弹出图形化「快速设置」窗口
+
+脚本会自动完成：检测 Node/Python → `npm install` → 创建 `.venv` 或使用当前 Conda → 安装依赖（含 `av`；档位 2/3 追加对应依赖）→ 解压模型 → 生成 `config/config.json`。
+
+**3. 启动**
+```powershell
+# 使用 .venv 时设置（如果已在终端激活 Conda 环境，这行可省略）
+$env:SIREN_PYTHON = "D:\path\to\SirenPet\.venv\Scripts\python.exe"
+
+cd app
+npm start
+```
+
+**4. 首次启动**
+- 未填写云端 API Key 时会自动弹出「快速设置」：选择 DeepSeek / 智谱 GLM / 硅基流动 / OpenAI / 本地 Ollama 预设，填入 Key，点击「测试连通」，保存后热生效
+- 之后右键桌宠可切换语音引擎、音色、视角、KWS 开关等
+
+> 源码模式配置文件位于仓库根目录 `config/config.json`；生成的唤醒词文件位于 `SirenPetData/kws_keywords.txt`；打包版配置文件位于 `SirenPetData/config/config.json`。
+
+#### 手动最小配置（不用脚本）
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt av
+copy config\config.example.json config\config.json
+# 编辑 config/config.json：tts.provider 改为 edge_tts，kws.enabled 改为 false
+# 将 Spine 模型放入 assets\model\
+cd app
+npm install
+$env:SIREN_PYTHON = "D:\path\to\SirenPet\.venv\Scripts\python.exe"
+npm start
+```
+
 ### 前置软件要求
 - **操作系统**：Windows 10 / 11（64 位）
 - **Node.js**：推荐 **v20 LTS**（用于运行 Electron 前端）
