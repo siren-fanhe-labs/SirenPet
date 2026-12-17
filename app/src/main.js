@@ -13,6 +13,8 @@ const REPO_ROOT = path.join(APP_ROOT, '..');
 // 打包后：app 代码在 resources/app.asar，外部资源（voice_server/voices/GenieData/assets 等）
 // 由 electron-builder 的 extraResources 放到 resources/ 下。
 const RESOURCE_ROOT = app.isPackaged ? process.resourcesPath : REPO_ROOT;
+const WARDROBE_DIR = path.join(RESOURCE_ROOT, 'assets', 'model', 'wardrobe');
+const DEFAULT_MODEL_SKIN = 'c513_02';
 
 // 用自定义协议加载页面：file:// 下 Chromium 会拦截 XHR/fetch 读取本地
 // .skel / .atlas，直接导致模型加载失败。pet:// 是标准安全源，没有这个问题。
@@ -164,9 +166,96 @@ function logMain(text) {
 
 const CONFIG_FILE_PATH = path.join(DATA_ROOT, 'config', 'config.json');
 
+function toResourceRelative(absPath) {
+  return path.relative(RESOURCE_ROOT, absPath).split(path.sep).join('/');
+}
+
+function readAtlasPageFiles(atlasPath) {
+  const text = fs.readFileSync(atlasPath, 'utf8');
+  const pages = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.includes(':')) continue;
+    if (/\.(png|jpg|jpeg|webp)$/i.test(line)) pages.push(line);
+  }
+  return pages;
+}
+
+function scanWardrobeSkins() {
+  const skins = [];
+  if (!fs.existsSync(WARDROBE_DIR)) return skins;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(WARDROBE_DIR, { withFileTypes: true });
+  } catch (err) {
+    console.warn('[skin] 扫描皮肤目录失败:', err.message);
+    return skins;
+  }
+  for (const ent of entries) {
+    if (!ent.isDirectory() || ent.name.startsWith('_') || ent.name.startsWith('.')) continue;
+    const folder = path.join(WARDROBE_DIR, ent.name);
+    const metaPath = path.join(folder, 'skin.json');
+    if (!fs.existsSync(metaPath)) continue;
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) || {};
+      const id = String(meta.id || ent.name).trim() || ent.name;
+      const name = String(meta.name || id).trim() || id;
+      const skelName = String(meta.skel || '').trim();
+      const atlasName = String(meta.atlas || '').trim();
+      const iconName = String(meta.icon || '_icon.png').trim();
+      const skelAbs = skelName ? path.resolve(folder, skelName) : '';
+      const atlasAbs = atlasName ? path.resolve(folder, atlasName) : '';
+      if (!skelAbs || !atlasAbs || !fs.existsSync(skelAbs) || !fs.existsSync(atlasAbs)) {
+        console.warn(`[skin] 跳过不完整皮肤: ${ent.name}`);
+        continue;
+      }
+      const missingPages = readAtlasPageFiles(atlasAbs).filter(
+        (page) => !fs.existsSync(path.resolve(path.dirname(atlasAbs), page))
+      );
+      if (missingPages.length) {
+        console.warn(`[skin] 皮肤 ${id} 缺少贴图页: ${missingPages.join(', ')}`);
+        continue;
+      }
+      const iconAbs = path.resolve(folder, iconName);
+      skins.push({
+        id,
+        name,
+        skel: toResourceRelative(skelAbs),
+        atlas: toResourceRelative(atlasAbs),
+        icon: fs.existsSync(iconAbs) ? toResourceRelative(iconAbs) : '',
+      });
+    } catch (err) {
+      console.warn(`[skin] 读取皮肤失败 (${ent.name}): ${err.message}`);
+    }
+  }
+  skins.sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }));
+  return skins;
+}
+
+function activeSkinId() {
+  const skins = scanWardrobeSkins();
+  const configured = String((APP_CONFIG.model && APP_CONFIG.model.skin) || '').trim();
+  const preferred = configured || DEFAULT_MODEL_SKIN;
+  if (skins.some((s) => s.id === preferred)) return preferred;
+  if (skins.some((s) => s.id === DEFAULT_MODEL_SKIN)) return DEFAULT_MODEL_SKIN;
+  return skins.length ? skins[0].id : preferred;
+}
+
+function applyActiveSkin(config, requestedSkin = '') {
+  if (!config || !config.model) return;
+  const skins = scanWardrobeSkins();
+  if (!skins.length) return;
+  const wanted = String(requestedSkin || activeSkinId()).trim();
+  const skin = skins.find((s) => s.id === wanted) || skins.find((s) => s.id === DEFAULT_MODEL_SKIN) || skins[0];
+  config.model.skin = skin.id;
+  config.model.skel = skin.skel;
+  config.model.atlas = skin.atlas;
+  if (skin.icon) config.model.avatar = skin.icon;
+}
+
 function loadConfigFile() {
   const fallback = {
-    model: { pic: '', skel: 'c513_02_00.skel', atlas: 'c513_02_00.atlas' },
+    model: { pic: '', skel: 'c513_02_00.skel', atlas: 'c513_02_00.atlas', skin: DEFAULT_MODEL_SKIN },
     api: { baseUrl: '', apiKey: '', model: '' },
     roleplay: { name: '赛莲', systemPrompt: '' },
     ui: { defaultView: 'full', autoHideChat: false, respectManualHide: true },
@@ -204,6 +293,7 @@ function loadConfigFile() {
 }
 
 const APP_CONFIG = loadConfigFile();
+applyActiveSkin(APP_CONFIG);
 
 /**
  * 参考音频路径防呆：
@@ -303,6 +393,7 @@ function updateConfigSection(section, patch) {
     if (win && !win.isDestroyed()) {
       win.webContents.send('config:updated', {
         changed: section,
+        model: APP_CONFIG.model,
         voiceprint: APP_CONFIG.voiceprint,
         emotion: APP_CONFIG.emotion,
         tts: APP_CONFIG.tts,
@@ -1452,6 +1543,7 @@ ipcMain.handle('settings:save', (_e, patch) => {
     if (win && !win.isDestroyed()) {
       win.webContents.send('config:updated', {
         changed: 'settings',
+        model: APP_CONFIG.model,
         api: APP_CONFIG.api,
         roleplay: APP_CONFIG.roleplay,
         kws: APP_CONFIG.kws,
@@ -1556,10 +1648,6 @@ function clampToWorkArea(x, y, width, height, area) {
 
 ipcMain.on('pet:resize', (_e, { width, height }) => {
   if (!win) return;
-  // 聊天面板打开时画布被 renderer 冻结在原始尺寸，这里不再跟随变化，
-  // 免得关掉面板后窗口尺寸和画布对不上
-  if (chatVisible) return;
-
   const area = getWindowWorkArea();
   const maxH = Math.round(area.height * 0.9);
   const w = Math.max(160, Math.min(Math.round(width), Math.round(area.width * 0.9)));
@@ -1567,6 +1655,10 @@ ipcMain.on('pet:resize', (_e, { width, height }) => {
 
   // 记住角色真实需要的尺寸，关闭聊天后按它还原
   lastPetSize = { width: w, height: h };
+
+  // 聊天面板打开时画布被 renderer 冻结在原始尺寸，这里不再跟随变化，
+  // 免得关掉面板后窗口尺寸和画布对不上；但会保留新的 lastPetSize
+  if (chatVisible) return;
   resizeKeepingBottomRight(w, h);
 });
 
@@ -1908,6 +2000,51 @@ async function restartTtsService() {
   }
 }
 
+/** 切换角色皮肤并持久化到 config.json；下次启动沿用上次选择。 */
+function switchSkin(skinId) {
+  const skins = scanWardrobeSkins();
+  const target = skins.find((s) => s.id === skinId);
+  if (!target) {
+    logMain(`[skin] 未找到皮肤: ${skinId}`);
+    return;
+  }
+
+  // 先校验配置文件可读，再写回；保留已有 API Key 与其他配置
+  try {
+    const raw = JSON.parse(fs.readFileSync(CONFIG_FILE_PATH, 'utf8')) || {};
+    if (!raw.model || typeof raw.model !== 'object') raw.model = {};
+    raw.model.skin = target.id;
+    raw.model.skel = target.skel;
+    raw.model.atlas = target.atlas;
+    if (target.icon) raw.model.avatar = target.icon;
+    writeConfigFile(raw);
+  } catch (err) {
+    logMain(`[skin] 保存皮肤配置失败: ${err.message}`);
+    return;
+  }
+
+  APP_CONFIG.model.skin = target.id;
+  APP_CONFIG.model.skel = target.skel;
+  APP_CONFIG.model.atlas = target.atlas;
+  if (target.icon) APP_CONFIG.model.avatar = target.icon;
+
+  logMain(`[skin] 已切换皮肤 -> ${target.name} (${target.id})`);
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('pet:command', {
+      type: 'skin',
+      model: { skel: target.skel, atlas: target.atlas },
+    });
+    win.webContents.send('config:updated', {
+      changed: 'model',
+      model: APP_CONFIG.model,
+      voiceprint: APP_CONFIG.voiceprint,
+      emotion: APP_CONFIG.emotion,
+      tts: APP_CONFIG.tts,
+      ui: APP_CONFIG.ui,
+    });
+  }
+}
+
 function buildMenu(fromRightClick) {
   const items = [];
 
@@ -1949,6 +2086,19 @@ function buildMenu(fromRightClick) {
         { label: '全身', type: 'radio', checked: viewMode === 'full', click: () => applyView('full') },
         { label: '半身', type: 'radio', checked: viewMode === 'head', click: () => applyView('head') },
       ],
+    });
+    const wardrobeSkins = scanWardrobeSkins();
+    const currentSkin = activeSkinId();
+    items.push({
+      label: '赛莲的衣柜',
+      submenu: wardrobeSkins.length
+        ? wardrobeSkins.map((skin) => ({
+            label: `${skin.name} (${skin.id})${skin.id === DEFAULT_MODEL_SKIN ? ' · 默认' : ''}`,
+            type: 'radio',
+            checked: skin.id === currentSkin,
+            click: () => switchSkin(skin.id),
+          }))
+        : [{ label: '（未发现皮肤包，请放入 assets/model/wardrobe/）', enabled: false }],
     });
     const voices = availableVoices.length ? availableVoices : scanLocalVoices();
     const currentVoice = activeVoiceId();

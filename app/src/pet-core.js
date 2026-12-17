@@ -58,6 +58,7 @@
     state: null,
     stateData: null,
     data: null,
+    assets: null,
     controller: null,
     bounds: null,
     animations: [],
@@ -227,9 +228,9 @@
     return partial || null;
   }
 
-  function pickByPatterns(patterns, fallback) {
+  function pickByPatterns(patterns, fallback, animations = app.animations) {
     for (const re of patterns) {
-      const hit = app.animations.find((n) => re.test(n));
+      const hit = animations.find((n) => re.test(n));
       if (hit) return hit;
     }
     return fallback;
@@ -335,7 +336,10 @@
   // -------------------------------------------------------------------------
   // 加载
   // -------------------------------------------------------------------------
-  async function load() {
+  let loadSeq = 0;
+
+  function ensureRenderer() {
+    if (app.renderer && app.ctx) return;
     const ctx = new spine.ManagedWebGLRenderingContext(canvas, {
       alpha: true, // 关键：WebGL 后备缓冲必须带 alpha，否则就是黑底
       premultipliedAlpha: true,
@@ -347,59 +351,111 @@
 
     // 关键：twoColorTint = true，与官方 SpinePlayer 4.1 的着色器配置一致
     app.renderer = new spine.SceneRenderer(canvas, ctx, true);
+  }
 
-    const assets = new spine.AssetManager(ctx, '');
-    assets.loadBinary(CONFIG.skel);
-    assets.loadTextureAtlas(CONFIG.atlas);
-    await assets.loadAll();
+  /** 加载指定 Spine 模型；成功后原子替换当前骨架并释放旧贴图资源。 */
+  async function loadModel(model) {
+    const seq = ++loadSeq;
+    const skelPath = (model && model.skel) || CONFIG.skel;
+    const atlasPath = (model && model.atlas) || CONFIG.atlas;
+    ensureRenderer();
 
-    const atlas = assets.get(CONFIG.atlas);
-    const binary = new spine.SkeletonBinary(new spine.AtlasAttachmentLoader(atlas));
-    const data = binary.readSkeletonData(assets.get(CONFIG.skel));
-
-    const skeleton = new spine.Skeleton(data);
-    if (data.skins.length) {
-      skeleton.setSkinByName(data.skins[0].name);
-      skeleton.setSlotsToSetupPose();
+    const assets = new spine.AssetManager(app.ctx, '');
+    try {
+      assets.loadBinary(skelPath);
+      assets.loadTextureAtlas(atlasPath);
+      await assets.loadAll();
+    } catch (err) {
+      try {
+        assets.dispose();
+      } catch {}
+      throw err;
     }
 
-    const stateData = new spine.AnimationStateData(data);
-    stateData.defaultMix = CONFIG.defaultMix;
-    const state = new spine.AnimationState(stateData);
+    if (seq !== loadSeq) {
+      try {
+        assets.dispose();
+      } catch {}
+      return false;
+    }
 
+    let data;
+    let skeleton;
+    let stateData;
+    let state;
+    let animations;
+    let base;
+    let bounds;
+    try {
+      const atlas = assets.get(atlasPath);
+      const binary = new spine.SkeletonBinary(new spine.AtlasAttachmentLoader(atlas));
+      data = binary.readSkeletonData(assets.get(skelPath));
+
+      skeleton = new spine.Skeleton(data);
+      if (data.skins.length) {
+        skeleton.setSkinByName(data.skins[0].name);
+        skeleton.setSlotsToSetupPose();
+      }
+
+      stateData = new spine.AnimationStateData(data);
+      stateData.defaultMix = CONFIG.defaultMix;
+      state = new spine.AnimationState(stateData);
+
+      animations = data.animations.map((a) => a.name);
+      base = pickByPatterns(CONFIG.basePatterns, animations[0], animations);
+      bounds = measureBounds(skeleton, data.animations) || {
+        minX: -100,
+        minY: -100,
+        maxX: 100,
+        maxY: 100,
+        w: 200,
+        h: 200,
+        cx: 0,
+        cy: 0,
+      };
+    } catch (err) {
+      try {
+        assets.dispose();
+      } catch {}
+      throw err;
+    }
+
+    // 一次性切换状态，加载失败时不会丢掉旧模型
+    const oldAssets = app.assets;
     app.data = data;
     app.skeleton = skeleton;
     app.stateData = stateData;
     app.state = state;
-    app.animations = data.animations.map((a) => a.name);
-
+    app.animations = animations;
+    app.bounds = bounds;
     app.controller = new AnimController(skeleton, state);
-
-    const base = pickByPatterns(CONFIG.basePatterns, app.animations[0]);
     app.controller.setBase(base, true);
+    app.ready = true;
+    app.error = null;
+    app.assets = assets;
+    CONFIG.skel = skelPath;
+    CONFIG.atlas = atlasPath;
 
-    app.bounds = measureBounds(skeleton, data.animations) || {
-      minX: -100,
-      minY: -100,
-      maxX: 100,
-      maxY: 100,
-      w: 200,
-      h: 200,
-      cx: 0,
-      cy: 0,
-    };
+    if (oldAssets && oldAssets !== assets) {
+      try {
+        oldAssets.dispose();
+      } catch {}
+    }
 
     // 按包围盒比例把窗口收缩到「刚好包住角色」，透明空白区最小
     applyWindowSize();
-
-    app.ready = true;
     updateCamera();
 
     if (host) {
-      host.ready({ animations: app.animations, base });
+      host.ready({ animations: app.animations, base, error: null });
     }
     renderHud();
-    console.log('[pet] loaded', app.animations.length, 'animations, base =', base);
+    console.log('[pet] loaded', app.animations.length, 'animations, base =', base, 'model =', skelPath);
+    return true;
+  }
+
+  async function load() {
+    await loadModel({ skel: CONFIG.skel, atlas: CONFIG.atlas });
   }
 
   // -------------------------------------------------------------------------
@@ -438,6 +494,8 @@
     setBase,
     stop: () => app.controller && app.controller.stopAction(),
     animations: () => app.animations.slice(),
+    model: () => ({ skel: CONFIG.skel, atlas: CONFIG.atlas }),
+    setModel: (model) => loadModel(model || {}),
     state: () => ({
       ready: app.ready,
       base: app.base,
@@ -462,6 +520,10 @@
         applyWindowSize();
         updateCamera();
         reportState();
+      } else if (cmd.type === 'skin') {
+        loadModel(cmd.model || {}).catch((err) => {
+          console.error('[pet] 切换皮肤失败:', err);
+        });
       }
     });
   }

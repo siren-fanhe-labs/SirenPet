@@ -2,7 +2,8 @@
   "model": {
     "pic": "assets/model/model.png",
     "skel": "assets/model/model.skel",
-    "atlas": "assets/model/model.atlas"
+    "atlas": "assets/model/model.atlas",
+    "skin": "c513_02"
   },
   "api": {
     "baseUrl": "https://api.deepseek.com",

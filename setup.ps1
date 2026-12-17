@@ -125,8 +125,9 @@ function Install-StarterAssets {
     Write-Step "4/5 检查默认角色 Spine 模型（assets\model\）"
     $skelPath = Join-Path $ModelDir "model.skel"
     $pngPath = Join-Path $ModelDir "model.png"
-    if ((Test-Path $skelPath) -and (Test-Path $pngPath)) {
-        Write-Ok "已存在默认模型文件，跳过解压。"
+    $wardrobePath = Join-Path $ModelDir "wardrobe"
+    if ((Test-Path $skelPath) -and (Test-Path $pngPath) -and (Test-Path $wardrobePath)) {
+        Write-Ok "已存在默认模型与衣柜皮肤文件，跳过解压。"
         return
     }
 
@@ -148,11 +149,25 @@ function Install-StarterAssets {
         if (Test-Path $tmpExtract) { Remove-Item -Recurse -Force $tmpExtract }
         Expand-Archive -Path $starterZip -DestinationPath $tmpExtract -Force
 
-        $foundSkel = Get-ChildItem -Path $tmpExtract -Filter "*.skel" -Recurse -File | Select-Object -First 1
+        $foundSkel = Get-ChildItem -Path $tmpExtract -Filter "model.skel" -Recurse -File | Select-Object -First 1
+        if (-not $foundSkel) {
+            $foundSkel = Get-ChildItem -Path $tmpExtract -Filter "*.skel" -Recurse -File | Select-Object -First 1
+        }
         if ($foundSkel) {
             $srcDir = $foundSkel.DirectoryName
-            Copy-Item -Force (Join-Path $srcDir "*") $ModelDir
-            Write-Ok "已自动解压默认角色模型到 $ModelDir"
+            # 完整复制包内所有内容（含 wardrobe/ 多皮肤目录），逐项覆盖到 assets\model
+            Get-ChildItem -LiteralPath $srcDir -Recurse -Force | ForEach-Object {
+                $relative = $_.FullName.Substring($srcDir.Length).TrimStart('\')
+                if (-not $relative) { return }
+                $target = Join-Path $ModelDir $relative
+                if ($_.PSIsContainer) {
+                    New-Item -ItemType Directory -Force -Path $target | Out-Null
+                } else {
+                    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+                    Copy-Item -LiteralPath $_.FullName -Destination $target -Force
+                }
+            }
+            Write-Ok "已自动解压默认角色模型与衣柜皮肤到 $ModelDir"
         } else {
             Write-Warn "压缩包中未找到 .skel 文件，请检查包结构后手动解压到 $ModelDir"
         }
@@ -164,7 +179,7 @@ function Install-StarterAssets {
     Write-Host "  获取方式：" -ForegroundColor Gray
     Write-Host "    1) 前往 GitHub Releases 下载 SirenPet-starter-assets.zip 并放到本仓库根目录，重新运行本脚本即可自动解压；" -ForegroundColor Gray
     Write-Host "       https://github.com/siren-fanhe-labs/SirenPet/releases/latest" -ForegroundColor Gray
-    Write-Host "    2) 或直接将你自己的 Spine 4.1 模型（model.skel / model.atlas / model.png）放入 assets\model\。" -ForegroundColor Gray
+    Write-Host "    2) 或直接将你自己的 Spine 4.1 模型（model.skel / model.atlas / model.png）放入 assets\model\，衣柜皮肤放入 assets\model\wardrobe\<id>\。" -ForegroundColor Gray
 }
 
 function Configure-UserJson([string]$SelectedTier) {

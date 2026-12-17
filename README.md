@@ -51,6 +51,7 @@ SirenPet/
 ├── config/
 │   └── config.example.json      # 脱敏配置模板（首次启动自动复制生成 config.json）
 ├── assets/model/                # Spine 4.1 模型放置目录（不进 Git）
+│   └── wardrobe/<id>/           # 可切换皮肤包（skin.json + skel/atlas/png）
 ├── requirements.txt
 └── LICENSE
 ```
@@ -205,6 +206,7 @@ npm start
 ### 第 3 步：右键菜单常用功能
 启动后右键点击桌宠即可实时控制：
 - **显示 / 隐藏聊天框**、**全身 / 半身视角切换**
+- **赛莲的衣柜**：在 `c513` 基础造型 / `c513_01` 深渊之花 / `c513_02` 毛衣（默认）/ `c513_03` 贝壳公主之间热切换，自动保存并记住上次选择
 - **切换音色**：自动扫描 `voices/` 全部音色包，点击即热切换（无需重启）
 - **功能开关 → 语音引擎（热切换）**：在 `genie_onnx` / `gpt_sovits` / `edge_tts` / `openai_tts` 之间一键切换
 - **语音设备（CPU / GPU）**、**情绪音色开关**、**声纹校验开关**
@@ -269,6 +271,8 @@ python voice_studio/pack_voice.py --id my_voice --name 我的音色 --source D:\
   - **源码一键配置**：根目录新增 `setup.ps1` 与双击入口 `快速配置.bat`，支持国内镜像分档装依赖、自动解压轻量默认角色模型包 `SirenPet-starter-assets.zip` 并生成配置。
 
 ### 近期迭代
+- [ ] **v1.1.2（赛莲的衣柜）**：
+  - 右键菜单新增「赛莲的衣柜」，支持 4 套造型热切换并自动记住上次退出时的外观。
 - [ ] **v1.2.0（MCP 联网与工具生态）**：
   - Electron 主进程接入标准 **MCP（Model Context Protocol）Client**，支持联网搜索、天气、地图与实时资讯查询（保持角色自然口语播报）；
   - 读写型 MCP 工具权限确认弹窗、定时主动提醒与桌面陪伴触发。

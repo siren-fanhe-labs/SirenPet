@@ -1920,6 +1920,16 @@
   // 主进程右键菜单修改功能开关 / 热切音色后，热更新前端的情绪与 TTS 参考音频配置
   if (host && host.onConfigUpdated) {
     host.onConfigUpdated((cfg) => {
+      const modelCfg = (cfg && cfg.model) || null;
+      if (modelCfg && typeof modelCfg.avatar === 'string' && modelCfg.avatar && modelCfg.avatar !== CONFIG.avatar) {
+        CONFIG.avatar = modelCfg.avatar;
+        if (el.avatarImg && el.avatarImg.parentNode) {
+          el.avatarImg.src = `${CONFIG.avatar}?t=${Date.now()}`;
+        }
+        if (cfg.changed === 'model') {
+          console.log(`[config] 皮肤头像已热更新：${CONFIG.avatar}`);
+        }
+      }
       const em = (cfg && cfg.emotion) || null;
       if (em) {
         CONFIG.emotion.enabled = em.enabled === true;
