@@ -361,7 +361,7 @@ python voice_studio/pack_voice.py --id my_voice --name 我的音色 --source D:\
 ## 致谢与开源安全说明
 
 - **作者**：[全岛饭盒（抖音主页）](https://www.douyin.com/user/MS4wLjABAAAA4243tNuLLDr8sFQVHuHFRhs46NVwYyzLnkWGgwgbL9w)
-- **特别鸣谢 & 喜爱主播推荐（抖音）**：
+- **特别鸣谢（思路启发与陪伴支持 · 抖音）**：
   - [doro芽儿🌱](https://v.douyin.com/zWbygadww7s/)
   - [UU酱](https://v.douyin.com/t2CfPyDEypA/)
   - [雪飘岩流](https://v.douyin.com/DohNiPOAM3w/)
