@@ -13,6 +13,9 @@ const REPO_ROOT = path.join(APP_ROOT, '..');
 // 打包后：app 代码在 resources/app.asar，外部资源（voice_server/voices/GenieData/assets 等）
 // 由 electron-builder 的 extraResources 放到 resources/ 下。
 const RESOURCE_ROOT = app.isPackaged ? process.resourcesPath : REPO_ROOT;
+const APP_ICON = path.join(RESOURCE_ROOT, 'assets', 'model', '_ico.ico');
+const APP_ID = 'com.siren.pet';
+if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
 
 // 用自定义协议加载页面：file:// 下 Chromium 会拦截 XHR/fetch 读取本地
 // .skel / .atlas，直接导致模型加载失败。pet:// 是标准安全源，没有这个问题。
@@ -60,8 +63,10 @@ function resolveDataRoot() {
     fs.mkdirSync(path.join(candidate, 'config'), { recursive: true });
     return candidate;
   } catch (err) {
-    console.error('[config] 数据目录不可写，回退到 resources:', err.message);
-    return RESOURCE_ROOT;
+    const fallback = path.join(app.getPath('userData'), 'SirenPetData');
+    console.error('[config] 程序目录不可写，改用用户数据目录:', fallback, err.message);
+    fs.mkdirSync(path.join(fallback, 'config'), { recursive: true });
+    return fallback;
   }
 }
 
@@ -169,13 +174,25 @@ function loadConfigFile() {
     model: { pic: '', skel: 'c513_02_00.skel', atlas: 'c513_02_00.atlas' },
     api: { baseUrl: '', apiKey: '', model: '' },
     roleplay: { name: '赛莲', systemPrompt: '' },
-    ui: { defaultView: 'full', autoHideChat: false, respectManualHide: true },
+    ui: { defaultView: 'full', faceClick: true, collarClick: true, clickBubble: true, clickVoice: true, showClickZones: false, autoShowChat: true, autoHideChat: false, respectManualHide: true, replyBubble: true, bubbleFont: 'cute', fpsLimit: 60 },
+    petting: { enabled: true, hearts: true, bubble: true, voice: true, sensitivity: 'normal' },
+    qInteraction: {
+      spinOnEnter: true,
+      roaming: { enabled: false, walk: true, allowRun: true, autoTurn: true, pauseOnHover: true, area: 'screen', activity: 'normal' },
+      randomAction: { enabled: true, march: true, talk: true, look: true, spin: true, combat: false },
+      dizziness: { enabled: true, shake: true, rotate: true, faint: true, icon: true, bubble: true, voice: true, sensitivity: 'normal' },
+    },
     voiceprint: { enabled: false, threshold: 0.75, model_path: '', my_voice_path: '' },
     emotion: { enabled: false, default: 'happy', ref_audio: {} },
+    presetTones: {},
     tts: {},
-    // 本地语音助手（KWS + VAD + ASR）。没有这个配置时默认尝试启动；
-    // 不想用语音唤醒时在 config.json 里写 "kws": { "enabled": false }。
-    kws: { enabled: true },
+    audio: { outputDeviceId: '', outputDeviceLabel: '', inputDeviceName: '' },
+    // 本地语音助手（KWS 唤醒持续监听 / PTT 按住热键纯 ASR / off 关闭）。
+    kws: {
+      enabled: true,
+      input_mode: 'kws',
+      ptt_hotkey: { vk: 0xA3, code: 'ControlRight', label: '右 Ctrl' },
+    },
   };
   try {
     const raw = fs.readFileSync(CONFIG_FILE_PATH, 'utf8');
@@ -185,6 +202,15 @@ function loadConfigFile() {
       api: { ...fallback.api, ...(cfg.api || {}) },
       roleplay: { ...fallback.roleplay, ...(cfg.roleplay || {}) },
       ui: { ...fallback.ui, ...(cfg.ui || {}) },
+      presetTones: { ...cfg.presetTones },
+      petting: { ...fallback.petting, ...cfg.petting },
+      qInteraction: {
+        spinOnEnter: fallback.qInteraction.spinOnEnter,
+        ...cfg.qInteraction,
+        roaming: { ...fallback.qInteraction.roaming, ...cfg.qInteraction?.roaming },
+        randomAction: { ...fallback.qInteraction.randomAction, ...cfg.qInteraction?.randomAction },
+        dizziness: { ...fallback.qInteraction.dizziness, ...cfg.qInteraction?.dizziness },
+      },
       voiceprint: { ...fallback.voiceprint, ...(cfg.voiceprint || {}) },
       emotion: {
         ...fallback.emotion,
@@ -195,6 +221,7 @@ function loadConfigFile() {
         },
       },
       tts: { ...fallback.tts, ...(cfg.tts || {}) },
+      audio: { ...fallback.audio, ...(cfg.audio || {}) },
       kws: { ...fallback.kws, ...(cfg.kws || {}) },
     };
   } catch (err) {
@@ -204,6 +231,14 @@ function loadConfigFile() {
 }
 
 const APP_CONFIG = loadConfigFile();
+const DIALOGUES_PATH = path.join(DATA_ROOT, 'config', 'dialogues.json');
+const { readDialogues, saveDialogues } = require('./dialogues.cjs');
+try {
+  APP_CONFIG.dialogues = readDialogues(DIALOGUES_PATH);
+} catch (err) {
+  console.warn('[台词] 无法读取，暂用内置台词', err.message);
+  APP_CONFIG.dialogues = {};
+}
 
 /**
  * 参考音频路径防呆：
@@ -303,6 +338,8 @@ function updateConfigSection(section, patch) {
     if (win && !win.isDestroyed()) {
       win.webContents.send('config:updated', {
         changed: section,
+        petting: APP_CONFIG.petting,
+        qInteraction: APP_CONFIG.qInteraction,
         voiceprint: APP_CONFIG.voiceprint,
         emotion: APP_CONFIG.emotion,
         tts: APP_CONFIG.tts,
@@ -315,24 +352,58 @@ function updateConfigSection(section, patch) {
   }
 }
 
-/** 兼容旧调用：只改 enabled */
-function setKwsEnabled(enabled) {
-  const next = !!enabled;
-  updateConfigSection('kws', { enabled: next });
-  if (!next) {
+const DEFAULT_PTT_HOTKEY = { vk: 0xA3, code: 'ControlRight', label: '右 Ctrl' };
+
+function voiceInputMode() {
+  const kws = (APP_CONFIG && APP_CONFIG.kws) || {};
+  const m = String(kws.input_mode || '').trim().toLowerCase();
+  if (m === 'kws' || m === 'vad' || m === 'ptt' || m === 'off') return m;
+  return kws.enabled === false ? 'off' : 'kws';
+}
+
+function pttHotkey() {
+  const raw = APP_CONFIG && APP_CONFIG.kws && APP_CONFIG.kws.ptt_hotkey;
+  if (raw && typeof raw === 'object' && Number(raw.vk) > 0) {
+    return {
+      vk: Number(raw.vk),
+      code: String(raw.code || 'ControlRight'),
+      label: String(raw.label || '右 Ctrl'),
+    };
+  }
+  return { ...DEFAULT_PTT_HOTKEY };
+}
+
+function setVoiceInputMode(mode, forceRestart = false) {
+  const next = mode === 'vad' || mode === 'ptt' || mode === 'off' ? mode : 'kws';
+  const prev = voiceInputMode();
+  updateConfigSection('kws', { enabled: next !== 'off', input_mode: next });
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.webContents.send('settings:voice-input-mode', next);
+  }
+  if (next === 'off') {
     if (kwsProcess) {
       killChild('kws', kwsProcess);
       kwsProcess = null;
     }
     kwsReady = false;
-    logMain('[kws] 用户已关闭离线语音唤醒');
+    logMain('[kws] 用户已关闭语音输入');
     return;
   }
-  if (kwsProcess) return;
-  logMain('[kws] 用户已开启离线语音唤醒，正在启动…');
+  if (!forceRestart && kwsProcess && prev === next) return;
+  if (kwsProcess) {
+    killChild('kws', kwsProcess);
+    kwsProcess = null;
+  }
+  kwsReady = false;
+  logMain(`[kws] 切换语音输入模式 -> ${next}，正在启动语音助手…`);
   startKwsService(bridgePort).catch((err) => {
-    logMain(`[kws] 手动启动失败: ${err.message}`);
+    logMain(`[kws] 启动语音助手失败: ${err.message}`);
   });
+}
+
+/** 兼容旧调用：只改 enabled */
+function setKwsEnabled(enabled) {
+  setVoiceInputMode(enabled ? 'kws' : 'off');
 }
 
 function setFeatureEnabled(section, enabled) {
@@ -439,12 +510,9 @@ let dragTimer = null;
 let bridge = null;
 let bridgePort = CONFIG.bridgePort;
 
-/** 视角（右键菜单控制，只有全身 / 半身两套固定尺寸）；初始值来自 config.ui.defaultView */
-let viewMode = APP_CONFIG.ui && APP_CONFIG.ui.defaultView === 'head' ? 'head' : 'full';
-
 /** 聊天面板状态 + 角色真实需要的窗口尺寸（开关聊天时按它增减窗口） */
 let chatVisible = false;
-let lastPetSize = { width: CONFIG.width, height: CONFIG.height };
+let petBase = { view: 'full', width: CONFIG.width, height: CONFIG.height };
 /** 聊天期间请求的视角切换，等面板收起后再应用 */
 let pendingView = null;
 /** 面板与画布之间的间隙（像素） */
@@ -452,6 +520,7 @@ const CHAT_GAP = 12;
 
 /** renderer 上报的快照，供 /state 查询 */
 const petState = {
+  view: 'full',
   ready: false,
   base: null,
   current: null,
@@ -485,6 +554,8 @@ let hardShowTimer = null;
 let splashWindow = null;
 let splashStatusText = null;
 let settingsWindow = null;
+let hudWindow = null;
+let latestHudState = null;
 let settingsIsFirstRun = false;
 let firstRunPrompted = false;
 let ttsProcess = null;
@@ -527,6 +598,7 @@ function createSplashWindow() {
   if (splashWindow || windowShown) return;
 
   splashWindow = new BrowserWindow({
+    icon: APP_ICON,
     width: 300,
     height: 300,
     frame: false,
@@ -614,6 +686,78 @@ function closeSettingsWindow() {
   settingsWindow = null;
 }
 
+function closeHudWindow() {
+  if (hudWindow && !hudWindow.isDestroyed()) {
+    try {
+      hudWindow.close();
+    } catch {
+      /* 忽略 */
+    }
+  }
+  hudWindow = null;
+}
+
+function toggleHudWindow() {
+  if (hudWindow && !hudWindow.isDestroyed()) {
+    closeHudWindow();
+    return;
+  }
+
+  const hudW = 320;
+  const hudH = 560;
+  const area = getWindowWorkArea();
+  let x = area.x + Math.max(8, Math.round((area.width - hudW) / 2));
+  let y = area.y + Math.max(8, Math.round((area.height - hudH) / 2));
+
+  if (win && !win.isDestroyed()) {
+    const [wx, wy] = win.getPosition();
+    const [ww, wh] = win.getSize();
+    if (wx - hudW - 12 >= area.x + 8) {
+      x = wx - hudW - 12;
+    } else if (wx + ww + 12 + hudW <= area.x + area.width - 8) {
+      x = wx + ww + 12;
+    } else {
+      x = Math.max(area.x + 8, Math.min(wx - hudW - 12, area.x + area.width - hudW - 8));
+    }
+    const desiredY = wy + wh - hudH;
+    y = Math.max(area.y + 8, Math.min(desiredY, area.y + area.height - hudH - 8));
+  }
+
+  hudWindow = new BrowserWindow({
+    icon: APP_ICON,
+    x: Math.round(x),
+    y: Math.round(y),
+    width: hudW,
+    height: hudH,
+    minWidth: 260,
+    minHeight: 320,
+    frame: false,
+    resizable: true,
+    minimizable: false,
+    maximizable: false,
+    alwaysOnTop: true,
+    backgroundColor: '#10131c',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'hud-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  hudWindow.setMenu(null);
+  hudWindow.loadURL('pet://app/hud.html');
+  hudWindow.once('ready-to-show', () => {
+    if (hudWindow && !hudWindow.isDestroyed()) {
+      hudWindow.show();
+      hudWindow.focus();
+    }
+  });
+  hudWindow.on('closed', () => {
+    hudWindow = null;
+  });
+}
+
 function isLocalEndpoint(baseUrl) {
   const val = String(baseUrl || '').trim().toLowerCase();
   return /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(?::\d+)?(\/|$)/.test(val);
@@ -644,8 +788,9 @@ function openSettingsWindow(isFirstRun = false) {
   }
 
   settingsWindow = new BrowserWindow({
-    width: 540,
-    height: 615,
+    icon: APP_ICON,
+    width: 600,
+    height: 650,
     frame: false,
     resizable: false,
     minimizable: false,
@@ -662,6 +807,7 @@ function openSettingsWindow(isFirstRun = false) {
   });
 
   settingsWindow.setMenu(null);
+  settingsWindow.setAlwaysOnTop(true, 'screen-saver');
   settingsWindow.loadURL('pet://app/settings.html');
   settingsWindow.once('ready-to-show', () => {
     if (settingsWindow && !settingsWindow.isDestroyed()) {
@@ -767,14 +913,40 @@ function resolveAppFilePath(rel) {
   return null;
 }
 
-/** 开发模式回退用的 Python；打包后优先使用 siren_tts_server.exe */
-function resolvePythonExe() {
-  const names = process.platform === 'win32' ? ['python.exe', 'python'] : ['python3', 'python'];
-  const candidates = [process.env.SIREN_PYTHON, ...names].filter(Boolean);
-  for (const candidate of candidates) {
-    if (candidate === path.basename(candidate) || fs.existsSync(candidate)) return candidate;
+/**
+ * 开发模式用的 Python 解释器解析（纯相对路径 + 标准环境变量，不写死任何本机路径）：
+ * 1. SIREN_PYTHON 环境变量
+ * 2. 仓库根目录 .venv/Scripts/python.exe（快速配置.bat / setup.ps1 创建）
+ * 3. 当前激活的 Conda 环境（CONDA_PREFIX）
+ * 4. 系统 PATH 中的 python
+ */
+function resolveDevPythonExe() {
+  const isWin = process.platform === 'win32';
+  const venvPy = isWin
+    ? path.join(REPO_ROOT, '.venv', 'Scripts', 'python.exe')
+    : path.join(REPO_ROOT, '.venv', 'bin', 'python');
+  const condaPy = process.env.CONDA_PREFIX
+    ? path.join(process.env.CONDA_PREFIX, isWin ? 'python.exe' : path.join('bin', 'python'))
+    : '';
+  const explicitCandidates = [process.env.SIREN_PYTHON, venvPy, condaPy].filter(Boolean);
+  for (const candidate of explicitCandidates) {
+    if (fs.existsSync(candidate)) return candidate;
   }
+  return null;
+}
+
+function resolvePythonExe() {
+  const explicit = resolveDevPythonExe();
+  if (explicit) return explicit;
+  const names = process.platform === 'win32' ? ['python.exe', 'python'] : ['python3', 'python'];
   return names[0];
+}
+
+function preferDevPythonScript() {
+  if (app.isPackaged) return false;
+  if (process.env.SIREN_USE_EXE === '1') return false;
+  if (process.env.SIREN_USE_PY === '1') return true;
+  return !!resolveDevPythonExe();
 }
 
 function ttsEndpoint() {
@@ -985,7 +1157,8 @@ function killChild(name, child) {
  * 开发环境找不到 exe 时回退到 python genie_api.py。
  * 启动后轮询 /health，直到预热完成或超时。
  */
-async function startTtsService() {
+async function startTtsService(opts = null) {
+  const timeoutMs = (opts && Number(opts.timeoutMs) > 0) ? Number(opts.timeoutMs) : TTS_HEALTH_TIMEOUT_MS;
   const endpoint = ttsEndpoint();
   logMain(`[startup] TTS health=${endpoint.health} local=${endpoint.local}`);
   if (await checkTtsHealth(endpoint.health)) {
@@ -1021,7 +1194,12 @@ async function startTtsService() {
     }
     logMain(`[startup] TTS script=${scriptPath || '(none)'}`);
 
-    if (exePath) {
+    if (preferDevPythonScript() && scriptPath) {
+      command = resolvePythonExe();
+      args = [scriptPath];
+      cwd = path.dirname(scriptPath);
+      logMain(`[startup] 开发模式优先运行源码脚本: ${command} ${scriptPath}`);
+    } else if (exePath) {
       command = exePath;
       cwd = path.dirname(exePath);
     } else if (scriptPath) {
@@ -1088,7 +1266,7 @@ async function startTtsService() {
 
   const started = Date.now();
   let lastLogged = -1;
-  while (Date.now() - started < TTS_HEALTH_TIMEOUT_MS) {
+  while (Date.now() - started < timeoutMs) {
     const elapsed = Date.now() - started;
     if (elapsed - lastLogged >= 5000) {
       lastLogged = elapsed;
@@ -1112,7 +1290,7 @@ async function startTtsService() {
     await sleep(TTS_HEALTH_INTERVAL_MS);
   }
 
-  logMain('[startup] 等待 TTS 就绪超时（120s）');
+  logMain(`[startup] 等待 TTS 就绪超时（${Math.round(timeoutMs / 1000)}s）`);
   return false;
 }
 
@@ -1124,8 +1302,8 @@ async function startTtsService() {
  */
 function startKwsService(bridgePortValue) {
   return new Promise((resolve) => {
-    if (!APP_CONFIG.kws || APP_CONFIG.kws.enabled === false) {
-      logMain('[startup] KWS 未启用');
+    if (voiceInputMode() === 'off') {
+      logMain('[startup] 语音输入已关闭');
       kwsReady = true;
       resolve(true);
       return;
@@ -1152,7 +1330,12 @@ function startKwsService(bridgePortValue) {
     logMain(`[startup] KWS exe=${exePath || '(none)'}`);
     logMain(`[startup] KWS script ${fs.existsSync(scriptPath) ? 'OK' : 'MISSING'}: ${scriptPath}`);
 
-    if (exePath) {
+    if (preferDevPythonScript() && fs.existsSync(scriptPath)) {
+      command = resolvePythonExe();
+      args = [scriptPath];
+      cwd = path.dirname(scriptPath);
+      logMain(`[startup] 开发模式优先运行 KWS 源码脚本: ${command} ${scriptPath}`);
+    } else if (exePath) {
       command = exePath;
       cwd = path.dirname(exePath);
     } else if (!app.isPackaged && fs.existsSync(scriptPath)) {
@@ -1191,13 +1374,14 @@ function startKwsService(bridgePortValue) {
         PET_BRIDGE_PORT: String(bridgePortValue),
         SIREN_CONFIG_PATH: path.join(DATA_ROOT, 'config', 'config.json'),
         SIREN_KWS_MODELS_DIR: path.join(RESOURCE_ROOT, 'models', 'kws_asr'),
+        SIREN_INPUT_DEVICE: String((APP_CONFIG.audio && APP_CONFIG.audio.inputDeviceName) || ''),
         PYTHONIOENCODING: 'utf-8',
         PYTHONUNBUFFERED: '1',
         // 父进程看门狗：强杀 / 崩溃时自动退出，避免一直占着麦克风。
         SIREN_PARENT_PID: String(process.pid),
       },
       (text) => {
-        if (/等待唤醒词|\[mic\] 输入设备/.test(text)) {
+        if (/等待唤醒词|免唤醒自由对话已就绪|纯 ASR 按住说话已就绪|\[mic\] 输入设备/.test(text)) {
           kwsReady = true;
           if (!settled) finish(true);
           else console.log('[startup] KWS 延迟就绪');
@@ -1220,7 +1404,9 @@ function startKwsService(bridgePortValue) {
 
 async function orchestrateStartup(bridgeReady) {
   const startedAt = Date.now();
-  const ttsTask = startTtsService().catch((err) => {
+  const initialProvider = String((APP_CONFIG.tts && APP_CONFIG.tts.provider) || '').trim().toLowerCase();
+  const initialTimeout = initialProvider === 'gpt_sovits' ? 90000 : TTS_HEALTH_TIMEOUT_MS;
+  const ttsTask = startTtsService({ timeoutMs: initialTimeout }).catch((err) => {
     console.error('[startup] TTS 任务异常:', err);
     return false;
   });
@@ -1231,8 +1417,38 @@ async function orchestrateStartup(bridgeReady) {
       return false;
     });
 
-  const [ttsOk, kwsOk] = await Promise.all([ttsTask, kwsTask]);
+  let [ttsOk, kwsOk] = await Promise.all([ttsTask, kwsTask]);
+
+  // 开机为 GPU 模式但 TTS 启动失败/超时：自动清理残留进程并无缝回退到 CPU 模式（genie_onnx）
+  if (!ttsOk && initialProvider === 'gpt_sovits') {
+    logMain('[startup] GPU 语音启动失败，正在自动回退到 CPU 模式（genie_onnx）…');
+    setSplashStatus('GPU 语音启动失败，正在自动切换为 CPU 语音…');
+    if (hardShowTimer) {
+      clearTimeout(hardShowTimer);
+      hardShowTimer = setTimeout(triggerHardStartupTimeout, 70000);
+    }
+    if (ttsProcess) {
+      killChild('tts', ttsProcess);
+      ttsProcess = null;
+    }
+    await sleep(800);
+    updateConfigSection('tts', { provider: 'genie_onnx', device: 'cpu' });
+    ttsOk = await startTtsService({ timeoutMs: 60000 }).catch((err) => {
+      console.error('[startup] CPU 回退 TTS 启动异常:', err);
+      return false;
+    });
+    if (ttsOk) {
+      logMain('[startup] 已自动从 GPU 回退至 CPU 语音模式并就绪');
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('config:updated', { changed: 'tts', tts: APP_CONFIG.tts });
+      }
+    } else {
+      logMain('[startup] CPU 语音回退也未能就绪');
+    }
+  }
+
   ttsReady = !!ttsOk;
+  if (ttsReady && petReady) sendCommand({ type: 'tts-ready' });
   kwsReady = kwsReady || !!kwsOk;
   servicesReady = true;
 
@@ -1260,6 +1476,7 @@ async function orchestrateStartup(bridgeReady) {
 // ---------------------------------------------------------------------------
 function createWindow() {
   win = new BrowserWindow({
+    icon: APP_ICON,
     width: CONFIG.width,
     height: CONFIG.height,
     transparent: true,          // 关键 1：整个窗口支持逐像素透明
@@ -1271,7 +1488,7 @@ function createWindow() {
     maximizable: false,
     minimizable: false,
     fullscreenable: false,
-    skipTaskbar: true,          // 不占任务栏
+    skipTaskbar: false,         // 主窗口显示在 Windows 任务栏
     alwaysOnTop: true,
     show: false,
     webPreferences: {
@@ -1286,6 +1503,13 @@ function createWindow() {
     },
   });
 
+  if (process.platform === 'win32' && app.isPackaged) {
+    win.setAppDetails({
+      appId: APP_ID, appIconPath: process.execPath, appIconIndex: 0,
+      relaunchCommand: '"' + process.execPath + '"', relaunchDisplayName: 'SirenPet',
+    });
+  }
+
   // 置顶到最高层级，压住全屏应用之上的普通窗口
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -1295,6 +1519,8 @@ function createWindow() {
 
   win.webContents.on('did-start-navigation', (_e, _url, isInPlace) => {
     if (!isInPlace) {
+      travel.reset();
+      menuOpen = false;
       chatVisible = false;
       pendingView = null;
     }
@@ -1335,10 +1561,20 @@ function createWindow() {
     });
   }
 
+  // 无论鼠标拖动、Q 版自由走动/小跑还是返回原位，主窗移动时聊天框与头顶气泡实时跟随
+  win.on('move', () => {
+    if (chatVisible) positionChatWindow();
+    if (replyBubbleVisible) positionReplyBubbleWindow();
+  });
+
   win.on('closed', () => {
+    travel.reset();
     stopDrag();
     closeSplash();
     closeSettingsWindow();
+    closeHudWindow();
+    closeChatWindow();
+    closeReplyBubbleWindow();
     win = null;
   });
 }
@@ -1364,6 +1600,7 @@ function placeBottomRight() {
 // DIP 虚拟桌面里，直接使用全局 DIP 坐标即可定位到光标所在的那块屏幕。
 // ---------------------------------------------------------------------------
 function startDrag() {
+  travel.stop();
   if (!win || win.isDestroyed()) return;
   stopDrag();
 
@@ -1390,6 +1627,8 @@ function startDrag() {
     // 每帧重新推导尺寸时会悄悄把窗口加宽/加高，表现为画面被拉伸。
     // 这里显式带上开始时的 width/height，把尺寸彻底锁死，只允许位置变化。
     win.setBounds({ x, y, width: winW, height: winH }, false);
+    if (chatVisible) positionChatWindow();
+    if (replyBubbleVisible) positionReplyBubbleWindow();
   }, 16);
 }
 
@@ -1397,6 +1636,7 @@ function stopDrag() {
   if (dragTimer) {
     clearInterval(dragTimer);
     dragTimer = null;
+    if (win && !win.isDestroyed()) travel.syncAnchor?.();
   }
 }
 
@@ -1412,6 +1652,49 @@ ipcMain.on('config:get', (e) => {
 ipcMain.handle('memory:read', () => readMemory());
 ipcMain.handle('memory:write', (_e, data) => writeMemory(data));
 
+// 保存 Spine 隐藏槽位列表到 config.json（model.hiddenSlots）
+ipcMain.handle('model:save-hidden-slots', (_e, hiddenSlots) => {
+  try {
+    const cleaned = Array.isArray(hiddenSlots)
+      ? Array.from(new Set(hiddenSlots.map((s) => String(s || '').trim()).filter(Boolean)))
+      : [];
+    const raw = JSON.parse(fs.readFileSync(CONFIG_FILE_PATH, 'utf8')) || {};
+    if (!raw.model || typeof raw.model !== 'object') raw.model = {};
+    raw.model.hiddenSlots = cleaned;
+    writeConfigFile(raw);
+    if (!APP_CONFIG.model || typeof APP_CONFIG.model !== 'object') APP_CONFIG.model = {};
+    APP_CONFIG.model.hiddenSlots = cleaned;
+    logMain(`[model] 已保存 hiddenSlots (${cleaned.length} 项)`);
+    return { ok: true, count: cleaned.length };
+  } catch (err) {
+    console.error('[model] 保存 hiddenSlots 失败:', err.message);
+    return { ok: false, error: err.message };
+  }
+});
+
+function loadDefaultRoleplay() {
+  const candidates = [
+    path.join(RESOURCE_ROOT, 'config', 'config.example.json'),
+    path.join(REPO_ROOT, 'config', 'config.example.json'),
+  ];
+  for (const file of candidates) {
+    if (!fs.existsSync(file)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (parsed && parsed.roleplay && typeof parsed.roleplay === 'object') {
+        return {
+          name: parsed.roleplay.name || '赛莲',
+          userName: parsed.roleplay.userName || '王子殿下',
+          systemPrompt: parsed.roleplay.systemPrompt || '',
+        };
+      }
+    } catch {
+      /* 忽略损坏模板 */
+    }
+  }
+  return { name: '赛莲', userName: '王子殿下', systemPrompt: '' };
+}
+
 // 快速设置窗口 IPC：读取 / 保存并热生效 / 测试 API 连通 / 打开配置目录
 ipcMain.handle('settings:load', () => {
   let raw = APP_CONFIG;
@@ -1421,7 +1704,9 @@ ipcMain.handle('settings:load', () => {
     /* 使用内存配置兜底 */
   }
   return {
-    config: raw,
+    config: { ...raw, dialogues: APP_CONFIG.dialogues },
+    defaultRoleplay: loadDefaultRoleplay(),
+    scaleState: getScaleState(),
     configPath: CONFIG_FILE_PATH,
     isFirstRun: settingsIsFirstRun,
   };
@@ -1429,11 +1714,36 @@ ipcMain.handle('settings:load', () => {
 
 ipcMain.handle('settings:save', (_e, patch) => {
   try {
-    const raw = JSON.parse(fs.readFileSync(CONFIG_FILE_PATH, 'utf8')) || {};
-    const prevKwsEnabled = !!(raw.kws && raw.kws.enabled !== false);
+    let raw = {};
+    try {
+      raw = JSON.parse(fs.readFileSync(CONFIG_FILE_PATH, 'utf8')) || {};
+    } catch {
+      raw = JSON.parse(JSON.stringify(APP_CONFIG || {}));
+    }
+    const prevMode = (() => {
+      const k = raw.kws || {};
+      const m = String(k.input_mode || '').trim().toLowerCase();
+      if (m === 'kws' || m === 'ptt' || m === 'off') return m;
+      return k.enabled === false ? 'off' : 'kws';
+    })();
+    const prevInputDevice = String((raw.audio && raw.audio.inputDeviceName) || '').trim();
     const nextPatch = patch && typeof patch === 'object' ? patch : {};
 
-    for (const sec of ['api', 'roleplay', 'kws']) {
+    // 只合并实际编辑过的视角，避免覆盖设置窗口打开后滚轮调出的新值。
+    const percentages = Object.entries(nextPatch.scalePercent || {});
+    const scales = { ...viewScales };
+    for (const [view, percent] of percentages) {
+      if (!Object.hasOwn(scales, view) || !Number.isInteger(percent) || percent < 50 || percent > 300) {
+        return { ok: false, error: '缩放倍率请输入 50 到 300 的整数' };
+      }
+      scales[view] = percent / 100;
+    }
+    if (percentages.length) raw.ui = { ...raw.ui, viewScale: scales };
+
+    if (nextPatch.dialogues && Object.keys(nextPatch.dialogues).length) {
+      APP_CONFIG.dialogues = saveDialogues(DIALOGUES_PATH, nextPatch.dialogues);
+    }
+    for (const sec of ['api', 'roleplay', 'kws', 'audio', 'emotion', 'voiceprint', 'ui', 'petting', 'presetTones']) {
       if (nextPatch[sec] && typeof nextPatch[sec] === 'object') {
         if (!raw[sec] || typeof raw[sec] !== 'object') raw[sec] = {};
         Object.assign(raw[sec], nextPatch[sec]);
@@ -1441,21 +1751,62 @@ ipcMain.handle('settings:save', (_e, patch) => {
         Object.assign(APP_CONFIG[sec], nextPatch[sec]);
       }
     }
+    if (nextPatch.qInteraction && typeof nextPatch.qInteraction === 'object') {
+      const qi = nextPatch.qInteraction;
+      if (!raw.qInteraction || typeof raw.qInteraction !== 'object') raw.qInteraction = {};
+      if (!APP_CONFIG.qInteraction || typeof APP_CONFIG.qInteraction !== 'object') APP_CONFIG.qInteraction = {};
+      if (typeof qi.spinOnEnter === 'boolean') {
+        raw.qInteraction.spinOnEnter = qi.spinOnEnter;
+        APP_CONFIG.qInteraction.spinOnEnter = qi.spinOnEnter;
+      }
+      for (const sub of ['roaming', 'randomAction', 'dizziness']) {
+        if (qi[sub] && typeof qi[sub] === 'object') {
+          raw.qInteraction[sub] = { ...(raw.qInteraction[sub] || {}), ...qi[sub] };
+          APP_CONFIG.qInteraction[sub] = { ...(APP_CONFIG.qInteraction[sub] || {}), ...qi[sub] };
+        }
+      }
+    }
 
     writeConfigFile(raw);
 
-    const nextKwsEnabled = !!(APP_CONFIG.kws && APP_CONFIG.kws.enabled !== false);
-    if (nextKwsEnabled !== prevKwsEnabled) {
-      setKwsEnabled(nextKwsEnabled);
+    if (percentages.length) {
+      clearTimeout(scaleSaveTimer);
+      scaleSaveTimer = null;
+      const resize = scales[petBase.view] !== viewScales[petBase.view];
+      Object.assign(viewScales, scales);
+      APP_CONFIG.ui.viewScale = scales;
+      if (resize && win && !win.isDestroyed()) layoutPet(false, true);
+      notifyScaleChange();
+    }
+
+    const nextMode = voiceInputMode();
+    const nextInputDevice = String((APP_CONFIG.audio && APP_CONFIG.audio.inputDeviceName) || '').trim();
+    if (nextMode !== prevMode) {
+      setVoiceInputMode(nextMode, true);
+    } else if (nextMode !== 'off' && nextInputDevice !== prevInputDevice) {
+      logMain(`[kws] 麦克风切换为「${nextInputDevice || '系统默认'}」，正在重启语音助手…`);
+      if (kwsProcess) {
+        killChild('kws', kwsProcess);
+        kwsProcess = null;
+      }
+      kwsReady = false;
+      startKwsService(bridgePort).catch((err) => {
+        logMain(`[kws] 切换麦克风后重启失败: ${err.message}`);
+      });
     }
 
     if (win && !win.isDestroyed()) {
       win.webContents.send('config:updated', {
         changed: 'settings',
+        presetTones: APP_CONFIG.presetTones,
+        dialogues: APP_CONFIG.dialogues,
         api: APP_CONFIG.api,
         roleplay: APP_CONFIG.roleplay,
         kws: APP_CONFIG.kws,
+        audio: APP_CONFIG.audio,
         ui: APP_CONFIG.ui,
+        petting: APP_CONFIG.petting,
+        qInteraction: APP_CONFIG.qInteraction,
         emotion: APP_CONFIG.emotion,
         tts: APP_CONFIG.tts,
         voiceprint: APP_CONFIG.voiceprint,
@@ -1465,6 +1816,145 @@ ipcMain.handle('settings:save', (_e, patch) => {
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+let hotkeyWindow = null;
+
+function openHotkeyDialog() {
+  if (hotkeyWindow && !hotkeyWindow.isDestroyed()) {
+    hotkeyWindow.show();
+    hotkeyWindow.focus();
+    return;
+  }
+  const fromSettings = !!(settingsWindow && !settingsWindow.isDestroyed());
+  const parentWin = fromSettings ? settingsWindow : null;
+
+  hotkeyWindow = new BrowserWindow({
+    width: 400,
+    height: 220,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    frame: false,
+    transparent: false,
+    backgroundColor: '#151223',
+    alwaysOnTop: true,
+    center: true,
+    parent: parentWin || undefined,
+    modal: fromSettings,
+    title: '绑定说话热键',
+    icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
+    webPreferences: {
+      preload: path.join(__dirname, 'hotkey-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  hotkeyWindow.setAlwaysOnTop(true, 'screen-saver');
+  hotkeyWindow.loadFile(path.join(APP_ROOT, 'hotkey.html'));
+  hotkeyWindow.on('closed', () => {
+    hotkeyWindow = null;
+  });
+}
+
+ipcMain.handle('hotkey:get-current', () => pttHotkey());
+
+ipcMain.handle('hotkey:confirm', async (_e, keyInfo) => {
+  if (!keyInfo || !Number(keyInfo.vk) || !keyInfo.label) {
+    return { ok: false, retry: true };
+  }
+  const hkWin = hotkeyWindow && !hotkeyWindow.isDestroyed() ? hotkeyWindow : undefined;
+  const riskyNote = keyInfo.risky
+    ? '\n\n提示：该按键在日常办公或游戏中触发频率较高，可能容易误触（推荐使用 右 Ctrl / 右 Alt / F8）。'
+    : '';
+  const res = await dialog.showMessageBox(hkWin, {
+    type: 'question',
+    title: '确认绑定说话热键',
+    message: `确认将【${keyInfo.label}】绑定为按住说话热键吗？`,
+    detail: `绑定后在「按住热键说话（纯 ASR）」模式下，按住【${keyInfo.label}】说话、松开立刻识别。${riskyNote}`,
+    buttons: ['确认绑定', '重新按键', '取消'],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+  });
+
+  if (res.response === 1) {
+    return { ok: false, retry: true };
+  }
+  if (res.response === 2) {
+    if (hotkeyWindow && !hotkeyWindow.isDestroyed()) hotkeyWindow.close();
+    return { ok: false, retry: false };
+  }
+
+  const nextHotkey = {
+    vk: Number(keyInfo.vk),
+    code: String(keyInfo.code || ''),
+    label: String(keyInfo.label),
+  };
+  updateConfigSection('kws', { ptt_hotkey: nextHotkey });
+  logMain(`[kws] 已绑定按住说话热键：${nextHotkey.label} (vk=${nextHotkey.vk})`);
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.webContents.send('settings:hotkey', nextHotkey);
+  }
+  if (hotkeyWindow && !hotkeyWindow.isDestroyed()) hotkeyWindow.close();
+  return { ok: true, hotkey: nextHotkey };
+});
+
+ipcMain.on('hotkey:cancel', () => {
+  if (hotkeyWindow && !hotkeyWindow.isDestroyed()) hotkeyWindow.close();
+});
+
+ipcMain.handle('settings:bind-hotkey', () => {
+  openHotkeyDialog();
+  return { ok: true };
+});
+
+ipcMain.handle('settings:select-tts-mode', async (_e, mode) => {
+  if (mode === 'gpu') {
+    await selectGpuMode();
+  } else {
+    await selectCpuMode();
+  }
+  return { ok: true };
+});
+
+// 仅向当前配置的语音网关请求 WAV，设置窗口无需放宽网络权限。
+ipcMain.handle('settings:preview-voice', async (event, { text, emotion, group }) => {
+  if (event.sender !== settingsWindow?.webContents ||
+      !['face', 'chest', 'petting', 'dizziness', 'dialogue'].includes(group) ||
+      !['', 'happy', 'neutral', 'sad', 'angry'].includes(emotion) ||
+      typeof text !== 'string' || !text.trim() || text.length > 500) {
+    return { error: '请检查台词和语气' };
+  }
+  try {
+    const tts = APP_CONFIG.tts;
+    const response = await fetch(tts.url || 'http://127.0.0.1:9880/tts', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(120000),
+      body: JSON.stringify({
+        text: text.trim(), emotion, cache_group: group, preset: true, cache: true, streaming_mode: 1,
+        text_lang: tts.text_lang || 'zh', prompt_lang: tts.prompt_lang || 'zh',
+        text_split_method: tts.text_split_method || 'cut5',
+      }),
+    });
+    if (!response.ok) throw Error('语音服务返回 ' + response.status);
+    const wav = Buffer.from(await response.arrayBuffer());
+    if (wav.length < 44 || wav.toString('ascii', 0, 4) !== 'RIFF') throw Error('未收到有效语音');
+    // 流式合成首包的长度为占位值，试听前修正为实际接收长度。
+    wav.writeUInt32LE(wav.length - 8, 4);
+    for (let pos = 12; pos + 8 <= wav.length;) {
+      const size = wav.readUInt32LE(pos + 4);
+      if (wav.toString('ascii', pos, pos + 4) === 'data') {
+        if (wav.length - pos - 8 < 640) throw Error('返回的音频过短');
+        wav.writeUInt32LE(wav.length - pos - 8, pos + 4);
+        return { wav, cache: response.headers.get('X-TTS-Cache') };
+      }
+      pos += 8 + size + (size % 2);
+    }
+    throw Error('音频格式不完整');
+  } catch (err) {
+    return { error: err.message === 'fetch failed' ? '语音服务尚未就绪，请稍后重试' : err.message };
   }
 });
 
@@ -1525,12 +2015,55 @@ ipcMain.handle('settings:open-config-file', () => {
   }
 });
 
+ipcMain.handle('settings:open-external', async (_e, rawUrl) => {
+  const url = String(rawUrl || '').trim();
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: '无效链接' };
+  try {
+    await shell.openExternal(url);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
 ipcMain.on('settings:close', () => {
   closeSettingsWindow();
 });
 
+ipcMain.on('hud:toggle', () => toggleHudWindow());
+ipcMain.on('hud:close', () => closeHudWindow());
+ipcMain.handle('hud:get-state', () => latestHudState);
+ipcMain.on('hud:state', (_e, snapshot) => {
+  if (snapshot && snapshot.fpsOnly) {
+    if (latestHudState) latestHudState.fps = snapshot.fps;
+  } else {
+    latestHudState = snapshot;
+  }
+  if (hudWindow && !hudWindow.isDestroyed()) {
+    hudWindow.webContents.send('hud:state', snapshot);
+  }
+});
+ipcMain.on('hud:action', (_e, payload) => {
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('hud:action', payload);
+  }
+});
+
 ipcMain.on('pet:drag-start', startDrag);
-ipcMain.on('pet:drag-end', stopDrag);
+ipcMain.on('pet:drag-end', (_e, moved) => {
+  stopDrag();
+  if (moved && win && petBase.view === 'q') travel.mark();
+});
+
+let menuOpen = false;
+const travel = require('./q-travel.cjs').createTravel(
+  () => win, getWindowWorkArea,
+  () => win && !win.isDestroyed() && win.isVisible() && petBase.view === 'q' &&
+    !dragTimer && !chatVisible && !menuOpen && APP_CONFIG.qInteraction.roaming.enabled,
+);
+ipcMain.handle('pet:plan-walk', () => travel.plan(APP_CONFIG.qInteraction.roaming));
+ipcMain.handle('pet:walk', (_e, dx, action) => travel.move(dx, action));
+ipcMain.on('pet:stop-walk', () => travel.stop());
 
 function getWindowWorkArea() {
   if (win && !win.isDestroyed()) {
@@ -1554,34 +2087,82 @@ function clampToWorkArea(x, y, width, height, area) {
   };
 }
 
-ipcMain.on('pet:resize', (_e, { width, height }) => {
-  if (!win) return;
-  // 聊天面板打开时画布被 renderer 冻结在原始尺寸，这里不再跟随变化，
-  // 免得关掉面板后窗口尺寸和画布对不上
-  if (chatVisible) return;
+const viewScales = {};
+for (const view of ['full', 'head', 'q']) {
+  const saved = APP_CONFIG.ui.viewScale?.[view];
+  viewScales[view] = Number.isFinite(saved) ? Math.min(3, Math.max(0.5, saved)) : 1;
+}
+let scaleSaveTimer = null;
+let panelSize = { width: 420, height: 360 };
 
+function getScaleState() {
+  return { view: petBase.view, scales: { ...viewScales } };
+}
+
+function notifyScaleChange() {
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.webContents.send('settings:scale', getScaleState());
+  }
+}
+
+function flushViewScales() {
+  if (!scaleSaveTimer) return;
+  clearTimeout(scaleSaveTimer);
+  scaleSaveTimer = null;
+  updateConfigSection('ui', { viewScale: { ...viewScales } });
+}
+
+// 始终从 100% 的尺寸计算，避免反复缩放累积舍入误差。
+// 聊天面板已拆为独立透明子窗，主窗不再因 chatVisible 改变尺寸或位置，角色 0 闪烁 0 偏移。
+function layoutPet(transition = false, showScale = false) {
+  travel.stop();
   const area = getWindowWorkArea();
-  const maxH = Math.round(area.height * 0.9);
-  const w = Math.max(160, Math.min(Math.round(width), Math.round(area.width * 0.9)));
-  const h = Math.max(160, Math.min(Math.round(height), maxH));
+  const { width, height, view } = petBase;
+  const scale = viewScales[view];
+  const limitH = area.height * 0.9;
+  const fit = Math.min(scale, area.width * 0.9 / width, limitH / height);
+  const w = Math.max(1, Math.round(width * fit));
+  const h = Math.max(1, Math.round(height * fit));
+  const old = win.getBounds();
+  const resized = old.width !== w || old.height !== h;
+  if (resized) {
+    if (transition) beginWindowChange();
+    const x = old.x + Math.floor(old.width / 2) - Math.floor(w / 2);
+    const pos = clampToWorkArea(x, old.y + old.height - h, w, h, area);
+    win.setBounds({ ...pos, width: w, height: h });
+    travel.syncAnchor?.({ ...pos, width: w, height: h });
+  }
+  if (chatVisible) positionChatWindow();
+  if (replyBubbleVisible) positionReplyBubbleWindow();
+  if (showScale) sendCommand({ type: 'zoom', percent: Math.round(scale * 100), limited: fit < scale });
+  return { granted: panelSize.height, resized: false };
+}
 
-  // 记住角色真实需要的尺寸，关闭聊天后按它还原
-  lastPetSize = { width: w, height: h };
-  resizeKeepingBottomRight(w, h);
+ipcMain.on('pet:resize', (_e, { width, height, view }) => {
+  if (!win || !Object.hasOwn(viewScales, view) || !Number.isFinite(width) ||
+      !Number.isFinite(height) || width <= 0 || height <= 0) return;
+  if (petBase.view !== view) travel.reset();
+  petBase = { width, height, view };
+  notifyScaleChange();
+  layoutPet();
 });
 
-/** 改变窗口尺寸，但保持右下角不跑（桌宠底部贴着屏幕） */
-function resizeKeepingBottomRight(width, height) {
+function setViewScale(value) {
   if (!win) return;
-  const w = Math.round(width);
-  const h = Math.round(height);
-  const [oldW, oldH] = win.getSize();
-  const [x, y] = win.getPosition();
-  if (oldW === w && oldH === h) return;
-  const area = getWindowWorkArea();
-  const pos = clampToWorkArea(x + (oldW - w), y + (oldH - h), w, h, area);
-  win.setBounds({ x: pos.x, y: pos.y, width: w, height: h });
+  const scale = Math.max(50, Math.min(300, Math.round(value * 100))) / 100;
+  if (viewScales[petBase.view] !== scale) {
+    viewScales[petBase.view] = scale;
+    notifyScaleChange();
+    clearTimeout(scaleSaveTimer);
+    scaleSaveTimer = setTimeout(flushViewScales, 500);
+  }
+  layoutPet(false, true);
 }
+
+ipcMain.on('pet:wheel-zoom', (_e, step) => {
+  if (APP_CONFIG.ui.allowWheelZoom !== true || dragTimer || ![1, -1].includes(step)) return;
+  setViewScale(viewScales[petBase.view] + step * 0.05);
+});
 
 /**
  * 窗口尺寸变化期间整窗临时透明。
@@ -1595,13 +2176,12 @@ let windowChangeTimer = null;
 function beginWindowChange() {
   if (!win) return;
   if (windowChangeTimer) clearTimeout(windowChangeTimer);
+  // 保持窗口不隐身（避免开关对话框时角色整个人闪一下），仅维持透明背景
   try {
-    win.setOpacity(0);
+    win.setBackgroundColor('#00000000');
   } catch {
-    /* 个别平台不支持时忽略 */
+    /* ignore */
   }
-  // 兜底：renderer 异常或 IPC 丢失时，600ms 后无论如何都恢复可见
-  windowChangeTimer = setTimeout(endWindowChange, 600);
 }
 
 function endWindowChange() {
@@ -1610,14 +2190,8 @@ function endWindowChange() {
     windowChangeTimer = null;
   }
   if (!win) return;
-  // 重新声明透明背景，避免 resize 期间 Chromium 用默认底色清屏
   try {
     win.setBackgroundColor('#00000000');
-  } catch {
-    /* ignore */
-  }
-  try {
-    win.setOpacity(1);
   } catch {
     /* ignore */
   }
@@ -1625,61 +2199,324 @@ function endWindowChange() {
 
 ipcMain.on('pet:window-settled', endWindowChange);
 
+// ---------------------------------------------------------------------------
+// 独立透明聊天面板窗口（关闭时完全 hide，不挡桌面；打开时贴在角色头顶并播弹簧动画）
+// ---------------------------------------------------------------------------
+let chatWindow = null;
+let chatWindowReady = false;
+let chatHideTimer = null;
+const chatEventQueue = [];
+const CHAT_WIN_W = 384;
+const CHAT_WIN_H = 284;
+
+function ensureChatWindow() {
+  if (chatWindow && !chatWindow.isDestroyed()) return chatWindow;
+  chatWindowReady = false;
+  chatWindow = new BrowserWindow({
+    width: CHAT_WIN_W,
+    height: CHAT_WIN_H,
+    transparent: true,
+    frame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    show: false,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'chat-panel-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: true,
+    },
+  });
+  chatWindow.setMenu(null);
+  chatWindow.setAlwaysOnTop(true, 'screen-saver');
+  chatWindow.loadURL('pet://app/chat-panel.html');
+  chatWindow.on('closed', () => {
+    chatWindow = null;
+    chatWindowReady = false;
+  });
+  return chatWindow;
+}
+
+function closeChatWindow() {
+  if (chatHideTimer) {
+    clearTimeout(chatHideTimer);
+    chatHideTimer = null;
+  }
+  if (chatWindow && !chatWindow.isDestroyed()) {
+    try {
+      chatWindow.destroy();
+    } catch {
+      /* ignore */
+    }
+  }
+  chatWindow = null;
+  chatWindowReady = false;
+}
+
+function sendChatPanelEvent(ev) {
+  if (chatWindow && !chatWindow.isDestroyed() && chatWindowReady) {
+    chatWindow.webContents.send('chat-panel:event', ev);
+    return;
+  }
+  chatEventQueue.push(ev);
+  if (chatEventQueue.length > 200) chatEventQueue.shift();
+  ensureChatWindow();
+}
+
+function positionChatWindow() {
+  if (!win || win.isDestroyed() || !chatWindow || chatWindow.isDestroyed()) return;
+  const pet = win.getBounds();
+  const area = getWindowWorkArea();
+  // Q 版站姿上方留白下沉约 20%，贴近头顶同时保留摸头区不遮挡
+  const qTopOffset = petState.view === 'q' ? Math.round(pet.height * 0.20) : 0;
+  let x = Math.round(pet.x + (pet.width - CHAT_WIN_W) / 2);
+  let y = Math.round(pet.y + qTopOffset - CHAT_WIN_H + 22);
+  // 只有拖到屏幕最顶部实在放不下时，才自动贴到左侧或右侧
+  if (y < area.y - 8) {
+    const leftX = pet.x - CHAT_WIN_W + 6;
+    const rightX = pet.x + pet.width - 6;
+    x = leftX >= area.x ? leftX : rightX;
+    y = Math.round(pet.y + Math.max(0, (pet.height - CHAT_WIN_H) / 2));
+  }
+  const pos = clampToWorkArea(x, y, CHAT_WIN_W, CHAT_WIN_H, area);
+  chatWindow.setBounds({ x: pos.x, y: pos.y, width: CHAT_WIN_W, height: CHAT_WIN_H }, false);
+}
+
+ipcMain.on('chat-panel:ready', () => {
+  chatWindowReady = true;
+  if (chatWindow && !chatWindow.isDestroyed()) {
+    while (chatEventQueue.length) {
+      chatWindow.webContents.send('chat-panel:event', chatEventQueue.shift());
+    }
+    if (chatVisible) {
+      positionChatWindow();
+      chatWindow.show();
+      chatWindow.webContents.send('chat-panel:event', { type: 'show' });
+    }
+  }
+});
+
+ipcMain.on('chat-panel:push', (_e, ev) => {
+  sendChatPanelEvent(ev);
+});
+
+ipcMain.on('chat-panel:user-action', (_e, data) => {
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('chat-panel:action', data);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 独立鼠标穿透头顶回话气泡窗（仅聊天框关闭时显示，不抢焦点、不挡点击、0 闪烁）
+// ---------------------------------------------------------------------------
+let replyBubbleWindow = null;
+let replyBubbleReady = false;
+let replyBubbleVisible = false;
+let replyBubbleHideTimer = null;
+let pendingReplyBubbleEvent = null;
+const REPLY_BUBBLE_W = 316;
+const REPLY_BUBBLE_H = 140;
+
+function ensureReplyBubbleWindow() {
+  if (replyBubbleWindow && !replyBubbleWindow.isDestroyed()) return replyBubbleWindow;
+  replyBubbleReady = false;
+  replyBubbleWindow = new BrowserWindow({
+    width: REPLY_BUBBLE_W,
+    height: REPLY_BUBBLE_H,
+    transparent: true,
+    frame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    focusable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    show: false,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'reply-bubble-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: true,
+    },
+  });
+  replyBubbleWindow.setMenu(null);
+  replyBubbleWindow.setAlwaysOnTop(true, 'screen-saver');
+  replyBubbleWindow.setIgnoreMouseEvents(true);
+  replyBubbleWindow.loadURL('pet://app/reply-bubble.html');
+  replyBubbleWindow.on('closed', () => {
+    replyBubbleWindow = null;
+    replyBubbleReady = false;
+    replyBubbleVisible = false;
+  });
+  return replyBubbleWindow;
+}
+
+function closeReplyBubbleWindow() {
+  if (replyBubbleHideTimer) {
+    clearTimeout(replyBubbleHideTimer);
+    replyBubbleHideTimer = null;
+  }
+  if (replyBubbleWindow && !replyBubbleWindow.isDestroyed()) {
+    try {
+      replyBubbleWindow.destroy();
+    } catch {
+      /* ignore */
+    }
+  }
+  replyBubbleWindow = null;
+  replyBubbleReady = false;
+  replyBubbleVisible = false;
+  pendingReplyBubbleEvent = null;
+}
+
+function positionReplyBubbleWindow() {
+  if (!win || win.isDestroyed() || !replyBubbleWindow || replyBubbleWindow.isDestroyed()) return;
+  const pet = win.getBounds();
+  const area = getWindowWorkArea();
+  // Q 版站姿上方留有透明留白（原为 idle 坐泡泡预留），按比例下沉 22% 贴近真实头顶
+  const qTopOffset = petState.view === 'q' ? Math.round(pet.height * 0.22) : 0;
+  let x = Math.round(pet.x + (pet.width - REPLY_BUBBLE_W) / 2);
+  let y = Math.round(pet.y + qTopOffset - REPLY_BUBBLE_H + 26);
+  if (y < area.y - 4) {
+    const leftX = pet.x - REPLY_BUBBLE_W + 10;
+    const rightX = pet.x + pet.width - 10;
+    x = leftX >= area.x ? leftX : rightX;
+    y = Math.round(pet.y + qTopOffset + 12);
+  }
+  const pos = clampToWorkArea(x, y, REPLY_BUBBLE_W, REPLY_BUBBLE_H, area);
+  replyBubbleWindow.setBounds({ x: pos.x, y: pos.y, width: REPLY_BUBBLE_W, height: REPLY_BUBBLE_H }, false);
+}
+
+function hideReplyBubbleImmediately() {
+  if (replyBubbleHideTimer) {
+    clearTimeout(replyBubbleHideTimer);
+    replyBubbleHideTimer = null;
+  }
+  replyBubbleVisible = false;
+  pendingReplyBubbleEvent = null;
+  if (replyBubbleWindow && !replyBubbleWindow.isDestroyed()) {
+    if (replyBubbleReady) {
+      replyBubbleWindow.webContents.send('reply-bubble:event', { type: 'hide' });
+    }
+    replyBubbleWindow.hide();
+  }
+}
+
+ipcMain.on('reply-bubble:ready', () => {
+  replyBubbleReady = true;
+  if (replyBubbleWindow && !replyBubbleWindow.isDestroyed()) {
+    replyBubbleWindow.webContents.send('reply-bubble:event', {
+      type: 'font',
+      font: (APP_CONFIG.ui && APP_CONFIG.ui.bubbleFont) || 'cute',
+    });
+  }
+  if (pendingReplyBubbleEvent && !chatVisible && replyBubbleWindow && !replyBubbleWindow.isDestroyed()) {
+    const ev = pendingReplyBubbleEvent;
+    pendingReplyBubbleEvent = null;
+    positionReplyBubbleWindow();
+    replyBubbleWindow.setAlwaysOnTop(true, 'screen-saver');
+    replyBubbleWindow.showInactive();
+    replyBubbleVisible = true;
+    replyBubbleWindow.webContents.send('reply-bubble:event', ev);
+  }
+});
+
+ipcMain.on('reply-bubble:push', (_e, ev) => {
+  if (!ev || !ev.type) return;
+  if (ev.type === 'font') {
+    if (replyBubbleWindow && !replyBubbleWindow.isDestroyed() && replyBubbleReady) {
+      replyBubbleWindow.webContents.send('reply-bubble:event', ev);
+    }
+    return;
+  }
+  if (ev.type === 'hide') {
+    if (replyBubbleHideTimer) clearTimeout(replyBubbleHideTimer);
+    replyBubbleVisible = false;
+    pendingReplyBubbleEvent = null;
+    if (replyBubbleWindow && !replyBubbleWindow.isDestroyed()) {
+      if (replyBubbleReady) {
+        replyBubbleWindow.webContents.send('reply-bubble:event', { type: 'hide' });
+      }
+      replyBubbleHideTimer = setTimeout(() => {
+        replyBubbleHideTimer = null;
+        if (!replyBubbleVisible && replyBubbleWindow && !replyBubbleWindow.isDestroyed()) {
+          replyBubbleWindow.hide();
+        }
+      }, 200);
+    }
+    return;
+  }
+  // 聊天框已打开或功能已关闭时，不显示头顶回话气泡
+  if (chatVisible || APP_CONFIG.ui?.replyBubble === false) {
+    hideReplyBubbleImmediately();
+    return;
+  }
+  if (replyBubbleHideTimer) {
+    clearTimeout(replyBubbleHideTimer);
+    replyBubbleHideTimer = null;
+  }
+  ensureReplyBubbleWindow();
+  if (!replyBubbleReady) {
+    pendingReplyBubbleEvent = ev;
+    return;
+  }
+  positionReplyBubbleWindow();
+  if (replyBubbleWindow && !replyBubbleWindow.isDestroyed()) {
+    replyBubbleWindow.setAlwaysOnTop(true, 'screen-saver');
+    if (!replyBubbleVisible) replyBubbleWindow.showInactive();
+    replyBubbleVisible = true;
+    replyBubbleWindow.webContents.send('reply-bubble:event', ev);
+  }
+});
+
 /**
- * 聊天面板开 / 关。
- * renderer 会把 canvas 冻结成固定像素尺寸并水平居中、贴住窗口底部；这里只向上
- * /向两侧加窗口，canvas 尺寸和角色在屏幕上的位置都不变。
- * 返回 { granted, resized }：resized 表示窗口尺寸是否真的变了，renderer 只有
- * 在 resized 时才需要等 resize 事件。
+ * 聊天面板开 / 关（独立透明窗口模式，主窗尺寸保持不变，彻底消除闪烁和位移）。
  */
 ipcMain.handle('pet:chat-visible', (_e, msg) => {
-  chatVisible = !!(msg && msg.visible);
+  chatVisible = !!msg?.visible;
   if (!win) return { granted: 0, resized: false };
-
-  const area = getWindowWorkArea();
-  const maxW = Math.round(area.width * 0.96);
-  const maxH = Math.round(area.height * 0.96);
-  const baseW = Math.min(lastPetSize.width, maxW);
-  const baseH = Math.min(lastPetSize.height, maxH);
-  const [oldW, oldH] = win.getSize();
-  const [x, y] = win.getPosition();
-
-  if (!chatVisible) {
-    // 还原成角色原始尺寸：水平中心对齐、底边不动，并钳制在工作区内
-    const resized = oldW !== baseW || oldH !== baseH;
-    if (resized) beginWindowChange();
-    const pos = clampToWorkArea(x + (oldW - baseW) / 2, y + (oldH - baseH), baseW, baseH, area);
-    win.setBounds({
-      x: pos.x,
-      y: pos.y,
-      width: baseW,
-      height: baseH,
-    });
-    // 聊天期间用户切了视角的话，等面板收起后再真正应用尺寸
+  if (chatHideTimer) {
+    clearTimeout(chatHideTimer);
+    chatHideTimer = null;
+  }
+  if (chatVisible) {
+    hideReplyBubbleImmediately();
+    travel.stop();
+    ensureChatWindow();
+    positionChatWindow();
+    if (chatWindow && !chatWindow.isDestroyed()) {
+      chatWindow.setAlwaysOnTop(true, 'screen-saver');
+      chatWindow.show();
+      if (chatWindowReady) {
+        chatWindow.webContents.send('chat-panel:event', { type: 'show' });
+      }
+    }
+  } else {
+    if (chatWindow && !chatWindow.isDestroyed()) {
+      if (chatWindowReady) {
+        chatWindow.webContents.send('chat-panel:event', { type: 'hide' });
+      }
+      chatHideTimer = setTimeout(() => {
+        chatHideTimer = null;
+        if (!chatVisible && chatWindow && !chatWindow.isDestroyed()) {
+          chatWindow.hide();
+        }
+      }, 200);
+    }
     if (pendingView) {
       const mode = pendingView;
       pendingView = null;
       sendCommand({ type: 'view', mode });
     }
-    return { granted: 0, resized };
   }
-
-  const panelW = Math.max(260, Math.min(Math.round(Number(msg.width) || 420), maxW - 16));
-  const panelH = Math.max(120, Math.min(Math.round(Number(msg.height) || 320), 560));
-  const width = Math.min(Math.max(baseW, panelW + 16), maxW);
-  const totalH = Math.min(baseH + panelH + CHAT_GAP, maxH);
-  const granted = Math.max(0, totalH - baseH);
-  const resized = oldW !== width || oldH !== totalH;
-
-  if (resized) beginWindowChange();
-  const pos = clampToWorkArea(x + (oldW - width) / 2, y + (oldH - totalH), width, totalH, area);
-  win.setBounds({
-    x: pos.x,
-    y: pos.y,
-    width,
-    height: totalH,
-  });
-  return { granted, resized };
+  return { granted: 360, resized: false };
 });
 
 function toggleChat() {
@@ -1692,7 +2529,6 @@ function toggleChat() {
  * 收起完成后再真正应用新视角，避免冻结的画布和窗口尺寸对不上。
  */
 function applyView(mode) {
-  viewMode = mode;
   if (!win) return;
   if (chatVisible) {
     pendingView = mode;
@@ -1703,12 +2539,16 @@ function applyView(mode) {
 }
 
 ipcMain.on('pet:ready', (_e, info) => {
+  if (ttsReady) sendCommand({ type: 'tts-ready' });
+  petState.view = info.view || 'full';
   petState.ready = true;
   petState.animations = info.animations || [];
   petState.base = info.base || null;
   petState.current = info.base || null;
   petState.error = info.error || null;
   petReady = true;
+  ensureChatWindow();
+  ensureReplyBubbleWindow();
   console.log('[pet] ready. animations:', petState.animations.join(', '));
   maybeShowWindow();
 });
@@ -1721,7 +2561,13 @@ ipcMain.on('pet:quit', () => app.quit());
 
 ipcMain.on('pet:context-menu', () => {
   if (!win) return;
-  Menu.buildFromTemplate(buildMenu(true)).popup({ window: win });
+  menuOpen = true;
+  travel.stop();
+  sendCommand({ type: 'menu-open', open: true });
+  Menu.buildFromTemplate(buildMenu(true)).popup({ window: win, callback: () => {
+    menuOpen = false;
+    sendCommand({ type: 'menu-open', open: false });
+  } });
 });
 
 ipcMain.on('pet:action-result', (_e, r) => {
@@ -1746,22 +2592,36 @@ function sendCommand(cmd) {
   return { ok: true };
 }
 
-const TTS_PROVIDER_LABELS = [
-  { id: 'genie_onnx', label: '本地 ONNX（Genie）' },
-  { id: 'gpt_sovits', label: '本地原生（GPT-SoVITS）' },
-  { id: 'edge_tts', label: '在线轻量（Edge-TTS）' },
-  { id: 'openai_tts', label: 'OpenAI 兼容 TTS' },
-];
-
 let availableVoices = [];
 
 function activeVoiceId() {
   return String((APP_CONFIG.tts && APP_CONFIG.tts.voice) || 'siren').trim() || 'siren';
 }
 
-function ttsProvider() {
-  const v = String((APP_CONFIG.tts && APP_CONFIG.tts.provider) || 'genie_onnx').trim().toLowerCase();
-  return TTS_PROVIDER_LABELS.some((p) => p.id === v) ? v : 'genie_onnx';
+function ttsMode() {
+  const provider = String((APP_CONFIG.tts && APP_CONFIG.tts.provider) || 'genie_onnx')
+    .trim()
+    .toLowerCase();
+  return provider === 'gpt_sovits' ? 'gpu' : 'cpu';
+}
+
+function ttsDevice() {
+  if (ttsMode() === 'gpu') return 'gpu';
+  const v = String((APP_CONFIG.tts && APP_CONFIG.tts.device) || 'cpu').toLowerCase();
+  return v === 'cpu' || v === 'gpu' ? v : 'auto';
+}
+
+function hasNativeWeightPair(folder) {
+  const nativeDir = path.join(folder, 'native');
+  if (!fs.existsSync(nativeDir)) return false;
+  try {
+    const files = fs.readdirSync(nativeDir);
+    const hasCkpt = files.some((f) => f.toLowerCase().endsWith('.ckpt'));
+    const hasPth = files.some((f) => f.toLowerCase().endsWith('.pth'));
+    return hasCkpt && hasPth;
+  } catch {
+    return false;
+  }
 }
 
 function scanLocalVoices() {
@@ -1789,7 +2649,7 @@ function scanLocalVoices() {
         }
       }
       const hasOnnx = fs.existsSync(path.join(folder, meta.onnx_dir || 'onnx', 't2s_encoder_fp32.onnx'));
-      const hasNative = fs.existsSync(path.join(folder, 'native'));
+      const hasNative = hasNativeWeightPair(folder);
       if (!fs.existsSync(metaPath) && !hasOnnx && !hasNative) continue;
       map.set(ent.name, {
         id: String(meta.id || ent.name),
@@ -1800,6 +2660,414 @@ function scanLocalVoices() {
     }
   }
   return Array.from(map.values());
+}
+
+function parseDriverMajor(versionStr) {
+  const m = String(versionStr || '').match(/^\s*(\d+)/);
+  return m ? Number(m[1]) : 0;
+}
+
+function classifyGsvDirTier(dirPath) {
+  const lower = path.basename(String(dirPath || '')).toLowerCase();
+  if (lower.includes('cu128') || lower.includes('v5') || (lower.includes('50xx') && !lower.includes('non50xx'))) {
+    return 'cu128';
+  }
+  if (lower.includes('cu118') || lower.includes('non50xx')) {
+    return 'cu118';
+  }
+  return 'unknown';
+}
+
+function checkDriverForCudaTier(driverVersion, cudaTier) {
+  const tier = String(cudaTier || '').trim().toLowerCase();
+  const minMajor = tier === 'cu128' ? 570 : tier === 'cu118' ? 520 : 0;
+  if (minMajor <= 0) return { ok: true, minMajor: 0, reason: '' };
+  const major = parseDriverMajor(driverVersion);
+  if (major <= 0) return { ok: true, minMajor, reason: '未读取到驱动版本号' };
+  if (major < minMajor) {
+    return {
+      ok: false,
+      minMajor,
+      reason: `当前驱动 ${driverVersion} 偏旧，${tier} 要求驱动 >= ${minMajor}（请更新 NVIDIA 驱动）`,
+    };
+  }
+  return { ok: true, minMajor, reason: `驱动 ${driverVersion} 满足 ${tier}（>= ${minMajor}）` };
+}
+
+function classifyNvidiaGpuLocal(name, computeCap, vramMb, driverVersion = '') {
+  const isBlackwell = computeCap >= 12.0 || /RTX\s*50|B100|B200|RTX\s*PRO\s*6/i.test(name);
+  const isGtx16 = /GTX\s*16\d{2}/i.test(name);
+  let archTier = 'legacy';
+  let cudaTier = 'cu118';
+  if (isBlackwell) {
+    archTier = 'blackwell';
+    cudaTier = 'cu128';
+  } else if (computeCap >= 8.0) {
+    archTier = 'ada_ampere';
+    cudaTier = 'cu118';
+  } else if (computeCap >= 7.5) {
+    archTier = isGtx16 ? 'turing_gtx16' : 'turing_rtx';
+    cudaTier = 'cu118';
+  }
+  if (vramMb < 3500) {
+    return {
+      has_nvidia: true,
+      name,
+      compute_cap: computeCap,
+      vram_mb: vramMb,
+      driver_version: driverVersion,
+      arch_tier: archTier,
+      cuda_streaming_supported: false,
+      recommended_cuda_tier: cudaTier,
+      reason: `显存 ${vramMb} MiB 不足（原生 CUDA 建议 >= 4 GB）`,
+    };
+  }
+  if (computeCap > 0 && computeCap < 7.0) {
+    return {
+      has_nvidia: true,
+      name,
+      compute_cap: computeCap,
+      vram_mb: vramMb,
+      driver_version: driverVersion,
+      arch_tier: archTier,
+      cuda_streaming_supported: false,
+      recommended_cuda_tier: cudaTier,
+      reason: `算力 SM ${computeCap.toFixed(1)} 偏旧（需 SM >= 7.0）`,
+    };
+  }
+  return {
+    has_nvidia: true,
+    name,
+    compute_cap: computeCap,
+    vram_mb: vramMb,
+    driver_version: driverVersion,
+    arch_tier: archTier,
+    cuda_streaming_supported: true,
+    recommended_cuda_tier: cudaTier,
+    reason: `支持原生 CUDA 流式加速（${archTier}, SM ${computeCap.toFixed(1)}, ${vramMb} MiB）`,
+  };
+}
+
+function detectNvidiaGpuLocal() {
+  try {
+    const out = execFileSync(
+      'nvidia-smi',
+      ['--query-gpu=name,compute_cap,memory.total,driver_version', '--format=csv,noheader,nounits'],
+      { encoding: 'utf8', timeout: 4000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    let best = null;
+    for (const rawLine of String(out || '').split(/\r?\n/)) {
+      const parts = rawLine.split(',').map((s) => s.trim());
+      if (parts.length < 3 || !parts[0]) continue;
+      const name = parts[0];
+      const cc = Number.parseFloat(parts[1]) || 0;
+      const vram = Math.round(Number.parseFloat(parts[2]) || 0);
+      const driver = parts[3] || '';
+      const info = classifyNvidiaGpuLocal(name, cc, vram, driver);
+      if (
+        !best ||
+        Number(info.cuda_streaming_supported) > Number(best.cuda_streaming_supported) ||
+        (info.cuda_streaming_supported === best.cuda_streaming_supported && info.vram_mb > best.vram_mb)
+      ) {
+        best = info;
+      }
+    }
+    if (best) return best;
+  } catch {
+    /* nvidia-smi 不可用 */
+  }
+  return {
+    has_nvidia: false,
+    name: '',
+    compute_cap: 0,
+    vram_mb: 0,
+    driver_version: '',
+    arch_tier: 'none',
+    cuda_streaming_supported: false,
+    recommended_cuda_tier: '',
+    reason: '未检测到 NVIDIA 显卡或未安装 NVIDIA 显卡驱动',
+  };
+}
+
+function discoverGsvRuntimeLocal(gpu) {
+  const candidates = [];
+  const explicitDir = String(
+    (APP_CONFIG.tts && APP_CONFIG.tts.gpt_sovits && APP_CONFIG.tts.gpt_sovits.gsv_dir) || ''
+  ).trim();
+  for (const raw of [explicitDir, process.env.SIREN_GSV_DIR || '']) {
+    if (raw && raw.trim()) candidates.push(path.resolve(raw.trim()));
+  }
+  const baseRoots = [];
+  const seenRoots = new Set();
+  const pushRoot = (p) => {
+    const r = path.resolve(p);
+    const k = r.toLowerCase();
+    if (!seenRoots.has(k)) {
+      seenRoots.add(k);
+      baseRoots.push(r);
+    }
+  };
+  for (const start of [DATA_ROOT, RESOURCE_ROOT]) {
+    let cur = path.resolve(start);
+    for (let depth = 0; depth < 7; depth++) {
+      pushRoot(cur);
+      pushRoot(path.join(cur, 'tools'));
+      pushRoot(path.join(cur, 'nikke_live_tool', 'tools'));
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  for (const root of baseRoots) {
+    if (!fs.existsSync(root)) continue;
+    try {
+      for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
+        if (ent.isDirectory() && ent.name.toLowerCase().includes('gpt-sovits')) {
+          candidates.push(path.resolve(path.join(root, ent.name)));
+        }
+      }
+    } catch {
+      /* 忽略不可读目录 */
+    }
+  }
+  const seen = new Set();
+  const valid = [];
+  for (const dir of candidates) {
+    const key = dir.toLowerCase();
+    if (seen.has(key) || !fs.existsSync(dir)) continue;
+    seen.add(key);
+    if (!fs.existsSync(path.join(dir, 'GPT_SoVITS', 'TTS_infer_pack', 'TTS.py'))) continue;
+    const py = [
+      path.join(dir, 'runtime', 'python.exe'),
+      path.join(dir, 'python', 'python.exe'),
+      path.join(dir, '.venv', 'Scripts', 'python.exe'),
+    ].find((p) => fs.existsSync(p));
+    if (py) valid.push({ dir, py, tier: classifyGsvDirTier(dir) });
+  }
+  if (!valid.length) return { gsvDir: '', gsvPython: '', gsvTier: '' };
+  if (gpu && gpu.arch_tier === 'blackwell') {
+    const match = valid.find((v) => v.tier === 'cu128');
+    return match ? { gsvDir: match.dir, gsvPython: match.py, gsvTier: match.tier } : { gsvDir: '', gsvPython: '', gsvTier: '' };
+  }
+  for (const prefer of ['cu128', 'cu118', 'unknown']) {
+    const match = valid.find((v) => v.tier === prefer);
+    if (match) return { gsvDir: match.dir, gsvPython: match.py, gsvTier: match.tier };
+  }
+  return { gsvDir: valid[0].dir, gsvPython: valid[0].py, gsvTier: valid[0].tier };
+}
+
+async function probeGpuModeSupport() {
+  let hw = null;
+  try {
+    const health = await httpGetJson(ttsEndpoint().health, 2000);
+    if (health && health.hardware && typeof health.hardware === 'object') {
+      hw = health.hardware;
+    }
+  } catch {
+    /* 语音网关未就绪时走本地探测 */
+  }
+
+  const gpu = hw && hw.gpu && typeof hw.gpu === 'object' ? hw.gpu : detectNvidiaGpuLocal();
+  let gsvDir = hw && hw.gsv_dir ? String(hw.gsv_dir) : '';
+  let gsvTier = hw && hw.gsv_tier ? String(hw.gsv_tier) : '';
+  if (!gsvDir) {
+    const localRt = discoverGsvRuntimeLocal(gpu);
+    gsvDir = localRt.gsvDir;
+    gsvTier = localRt.gsvTier;
+  } else if (!gsvTier) {
+    gsvTier = classifyGsvDirTier(gsvDir);
+  }
+
+  const effectiveTier = gsvTier === 'cu128' || gsvTier === 'cu118' ? gsvTier : gpu.recommended_cuda_tier || '';
+  const driverCheck = gpu.has_nvidia
+    ? checkDriverForCudaTier(gpu.driver_version, effectiveTier)
+    : { ok: false, minMajor: 0, reason: '未检测到 NVIDIA 显卡驱动' };
+
+  const voices = scanLocalVoices();
+  const voiceId = activeVoiceId();
+  const voicePack = voices.find((v) => v.id === voiceId) || null;
+  const hasNativeWeights = !!(voicePack && voicePack.has_native);
+
+  const gpuOk = !!(gpu && gpu.has_nvidia && gpu.cuda_streaming_supported);
+  const runtimeOk = !!gsvDir;
+  const driverOk = gpuOk ? driverCheck.ok : false;
+  const supported = gpuOk && driverOk && runtimeOk && hasNativeWeights;
+
+  const lines = [];
+  if (gpuOk) {
+    lines.push(`✅ 显卡：${gpu.name}（${gpu.vram_mb} MB，SM ${Number(gpu.compute_cap || 0).toFixed(1)}）`);
+  } else {
+    lines.push(`❌ 显卡：${(gpu && gpu.reason) || '未检测到支持的 NVIDIA 显卡'}`);
+  }
+
+  if (!gpu || !gpu.has_nvidia) {
+    lines.push('❌ 显卡驱动：未检测到 NVIDIA 显卡驱动');
+  } else if (driverOk) {
+    lines.push(`✅ 显卡驱动：${gpu.driver_version || '已安装'}${driverCheck.minMajor ? `（满足 ${effectiveTier} >= ${driverCheck.minMajor}）` : ''}`);
+  } else {
+    lines.push(`❌ 显卡驱动：${driverCheck.reason}`);
+  }
+
+  if (runtimeOk) {
+    lines.push(`✅ 原生加速运行时：已检测到（${gsvTier || '本地'}：${path.basename(gsvDir)}）`);
+  } else {
+    const needTip =
+      gpu && gpu.arch_tier === 'blackwell'
+        ? 'RTX 50 系需要 cu128 版 GPT-SoVITS 运行时'
+        : '未找到本地 GPT-SoVITS 运行时（可放置于 tools/ 目录或设置 SIREN_GSV_DIR）';
+    lines.push(`❌ 原生加速运行时：${needTip}`);
+  }
+
+  if (hasNativeWeights) {
+    lines.push(`✅ 音色权重：${voiceId} 已包含 native/*.ckpt 与 *.pth`);
+  } else {
+    lines.push(`❌ 音色权重：当前音色（${voiceId}）缺少 voices/${voiceId}/native/ 下的 .ckpt / .pth 权重`);
+  }
+
+  return { supported, lines, gpu, gsvDir, gsvTier, hasNativeWeights };
+}
+
+function relaunchApp(reason = '') {
+  logMain(`[app] 准备重启应用 reason=${reason}`);
+  flushViewScales();
+  stopDrag();
+  closeSplash();
+  if (bridge) {
+    try {
+      bridge.close();
+    } catch {
+      /* 忽略 */
+    }
+    bridge = null;
+  }
+  killChild('tts', ttsProcess);
+  ttsProcess = null;
+  killChild('kws', kwsProcess);
+  kwsProcess = null;
+  try {
+    app.releaseSingleInstanceLock();
+  } catch {
+    /* 忽略 */
+  }
+  const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
+  if (portableExe && fs.existsSync(portableExe)) {
+    app.relaunch({ execPath: portableExe });
+  } else {
+    app.relaunch();
+  }
+  app.exit(0);
+}
+
+function activeDialogParent() {
+  if (settingsWindow && !settingsWindow.isDestroyed()) return settingsWindow;
+  if (win && !win.isDestroyed()) return win;
+  return undefined;
+}
+
+async function selectCpuMode() {
+  if (ttsMode() === 'cpu') return;
+  const parentWin = activeDialogParent();
+  const res = await dialog.showMessageBox(parentWin, {
+    type: 'question',
+    title: '切换到 CPU 模式',
+    message: '切换到 CPU 模式（通用离线）需要重启 SirenPet',
+    detail: 'CPU 模式使用本地 ONNX（Genie）在 CPU 上运行，0 显存占用，适合无独显或游戏时不希望占用显卡的场景。',
+    buttons: ['切换并重启', '取消'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (res.response !== 0) return;
+  updateConfigSection('tts', { provider: 'genie_onnx', device: 'cpu' });
+  relaunchApp('switch-tts-cpu');
+}
+
+async function selectGpuMode() {
+  const parentWin = activeDialogParent();
+  const alreadyGpu = ttsMode() === 'gpu';
+  const probe = await probeGpuModeSupport();
+  const detail = probe.lines.join('\n');
+
+  if (probe.supported) {
+    if (alreadyGpu) {
+      await dialog.showMessageBox(parentWin, {
+        type: 'info',
+        title: 'GPU 原生加速环境检测',
+        message: '当前已启用 GPU 模式（NVIDIA 原生加速）',
+        detail,
+        buttons: ['知道了'],
+        defaultId: 0,
+        noLink: true,
+      });
+      return;
+    }
+    const res = await dialog.showMessageBox(parentWin, {
+      type: 'info',
+      title: 'GPU 原生加速环境检测',
+      message: '检测通过！当前电脑支持 GPU 原生加速',
+      detail: `${detail}\n\n切换为 GPU 模式后将重启 SirenPet 生效。`,
+      buttons: ['切换到 GPU 并重启', '取消'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (res.response !== 0) return;
+    updateConfigSection('tts', { provider: 'gpt_sovits', device: 'gpu' });
+    relaunchApp('switch-tts-gpu');
+    return;
+  }
+
+  if (alreadyGpu) {
+    const res = await dialog.showMessageBox(parentWin, {
+      type: 'warning',
+      title: 'GPU 原生加速环境检测',
+      message: '当前电脑不满足 GPU 原生加速条件，建议切回 CPU 模式',
+      detail,
+      buttons: ['切换回 CPU 并重启', '取消'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (res.response === 0) {
+      updateConfigSection('tts', { provider: 'genie_onnx', device: 'cpu' });
+      relaunchApp('fallback-tts-cpu');
+    }
+    return;
+  }
+
+  const missingOnlyRuntime =
+    !probe.gsvDir &&
+    probe.gpu &&
+    probe.gpu.has_nvidia &&
+    probe.gpu.cuda_streaming_supported &&
+    probe.hasNativeWeights;
+
+  const buttons = missingOnlyRuntime
+    ? ['手动选择运行时目录…', '保持 CPU 模式']
+    : ['保持 CPU 模式'];
+  const warnRes = await dialog.showMessageBox(parentWin, {
+    type: 'warning',
+    title: 'GPU 原生加速环境检测',
+    message: '当前电脑暂不支持 GPU 原生加速，已保持 CPU 模式',
+    detail,
+    buttons,
+    defaultId: 0,
+    cancelId: buttons.length - 1,
+    noLink: true,
+  });
+
+  if (missingOnlyRuntime && warnRes.response === 0) {
+    const picked = await dialog.showOpenDialog(parentWin, {
+      title: '选择本地 GPT-SoVITS 运行时根目录（包含 runtime/python.exe）',
+      properties: ['openDirectory'],
+    });
+    if (!picked.canceled && picked.filePaths && picked.filePaths[0]) {
+      const chosenDir = picked.filePaths[0];
+      const nextGsv = { ...((APP_CONFIG.tts && APP_CONFIG.tts.gpt_sovits) || {}), gsv_dir: chosenDir };
+      updateConfigSection('tts', { gpt_sovits: nextGsv });
+      await selectGpuMode();
+    }
+  }
 }
 
 async function refreshVoices() {
@@ -1842,6 +3110,7 @@ async function switchVoice(voiceId) {
       });
     }
     updateConfigSection('tts', ttsPatch);
+    sendCommand({ type: 'tts-ready' });
     await refreshVoices();
     logMain(`[tts] 音色已热切换 -> ${voiceId}`);
   } catch (err) {
@@ -1849,63 +3118,99 @@ async function switchVoice(voiceId) {
   }
 }
 
-/** 不重启热切换 TTS 引擎（genie_onnx / gpt_sovits / edge_tts / openai_tts）。 */
-async function switchTtsProvider(providerName) {
-  updateConfigSection('tts', { provider: providerName });
-  const endpoint = ttsEndpoint();
-  logMain(`[tts] 请求热切换语音引擎 -> ${providerName}`);
-  try {
-    await httpPostJson(endpoint.switchProvider, { provider: providerName }, 30000);
-    await refreshVoices();
-    logMain(`[tts] 语音引擎已热切换 -> ${providerName}`);
-  } catch (err) {
-    logMain(`[tts] 热切换失败，改用重启语音服务: ${err.message}`);
-    restartTtsService();
-  }
+// （旧版热切换语音引擎/设备入口已简化为右键「语音模式（切换后重启）」：selectCpuMode / selectGpuMode）
+
+function buildPettingMenu() {
+  const cfg = APP_CONFIG.petting;
+  const toggle = (label, key) => ({
+    label, type: 'checkbox', checked: !!cfg[key], enabled: key === 'enabled' || cfg.enabled,
+    click: item => updateConfigSection('petting', { [key]: item.checked }),
+  });
+  return {
+    label: '摸头互动',
+    submenu: [
+      toggle('开启摸头互动', 'enabled'),
+      toggle('显示爱心特效', 'hearts'),
+      toggle('显示摸头气泡', 'bubble'),
+      toggle('播放摸头语音', 'voice'),
+      {
+        label: '摸头灵敏度', enabled: cfg.enabled,
+        submenu: [['低', 'low'], ['正常', 'normal'], ['高', 'high']].map(([label, sensitivity]) => ({
+          label, type: 'radio', checked: cfg.sensitivity === sensitivity,
+          click: () => updateConfigSection('petting', { sensitivity }),
+        })),
+      },
+    ],
+  };
 }
 
-function ttsDevice() {
-  const v = String((APP_CONFIG.tts && APP_CONFIG.tts.device) || 'auto').toLowerCase();
-  return v === 'cpu' || v === 'gpu' ? v : 'auto';
-}
-
-function setTtsDevice(device) {
-  updateConfigSection('tts', { device });
-  restartTtsService();
-}
-
-let ttsRestarting = false;
-let ttsRestartPending = false;
-
-/** 按最新配置重启语音服务（切换 CPU/GPU 后调用）。防并发重入，失败只记日志，不弹窗打断用户。 */
-async function restartTtsService() {
-  if (ttsRestarting) {
-    ttsRestartPending = true;
-    return;
+function buildQInteractionMenu() {
+  function controls(section) {
+    const cfg = APP_CONFIG.qInteraction[section];
+    const save = (key, value) => updateConfigSection('qInteraction', {
+      [section]: { ...APP_CONFIG.qInteraction[section], [key]: value },
+    });
+    return {
+      toggle: (label, key) => ({
+        label, type: 'checkbox', checked: !!cfg[key], enabled: key === 'enabled' || key === 'pauseOnHover' || cfg.enabled,
+        click: item => save(key, item.checked),
+      }),
+      choose: (label, key, choices) => ({
+        label, enabled: key === 'activity' || cfg.enabled,
+        submenu: choices.map(([title, value]) => ({
+          label: title, type: 'radio', checked: cfg[key] === value, click: () => save(key, value),
+        })),
+      }),
+    };
   }
-  ttsRestarting = true;
-  try {
-    do {
-      ttsRestartPending = false;
-      const endpoint = ttsEndpoint();
-      logMain(`[tts] 重启语音服务，device=${ttsDevice()}`);
-      killChild('tts', ttsProcess);
-      ttsProcess = null;
-      ttsReady = false;
-      // 等旧进程释放端口，再重新拉起
-      for (let i = 0; i < 20; i++) {
-        if (!(await checkTtsHealth(endpoint.health))) break;
-        await sleep(250);
-      }
-      const ok = await startTtsService().catch((err) => {
-        console.error('[tts] 重启失败:', err);
-        return false;
-      });
-      logMain(ok ? '[tts] 语音服务已按新设备重启' : '[tts] 语音服务重启失败，请查看 tts_log.txt');
-    } while (ttsRestartPending);
-  } finally {
-    ttsRestarting = false;
-  }
+  const roam = controls('roaming');
+  const random = controls('randomAction');
+  const dizzy = controls('dizziness');
+  return {
+    label: 'Q版互动',
+    submenu: [
+      { label: '转个圈', click: () => sendCommand({ type: 'q-twirl' }) },
+      {
+        label: '切换到 Q 版时旋转登场',
+        type: 'checkbox',
+        checked: APP_CONFIG.qInteraction.spinOnEnter !== false,
+        click: item => updateConfigSection('qInteraction', { spinOnEnter: item.checked }),
+      },
+      { type: 'separator' },
+      { label: '自由活动', submenu: [
+        roam.toggle('开启自由活动', 'enabled'),
+        roam.toggle('左右散步', 'walk'),
+        roam.toggle('允许跑步', 'allowRun'),
+        roam.toggle('自动转向', 'autoTurn'),
+        roam.toggle('鼠标悬停时暂停', 'pauseOnHover'),
+        roam.choose('活动范围', 'area', [['当前屏幕', 'screen'], ['原点附近（左右 300 像素）', 'near']]),
+        roam.choose('活跃程度', 'activity', [['安静（45～120 秒）', 'quiet'], ['正常（8～20 秒）', 'normal'], ['活泼（2～5 秒）', 'active']]),
+        { type: 'separator' },
+        { label: '设置当前位置为原点', enabled: !chatVisible, click: () => travel.mark() },
+        { label: '返回原位', enabled: !chatVisible, click: () => travel.back() },
+      ] },
+      { label: '随机动作', submenu: [
+        random.toggle('开启随机动作', 'enabled'),
+        random.toggle('面朝屏幕原地踏步', 'march'),
+        random.toggle('随机对话动作（无声）', 'talk'),
+        random.toggle('左右张望', 'look'),
+        random.toggle('原地转圈', 'spin'),
+        random.toggle('战斗动作', 'combat'),
+      ] },
+      { label: '眩晕系统', submenu: [
+        dizzy.toggle('开启眩晕系统', 'enabled'),
+        dizzy.toggle('左键晃动眩晕', 'shake'),
+        dizzy.toggle('中键旋转眩晕', 'rotate'),
+        dizzy.toggle('严重眩晕时倒地', 'faint'),
+        dizzy.toggle('显示眩晕图标', 'icon'),
+        dizzy.toggle('弹出眩晕气泡', 'bubble'),
+        dizzy.toggle('播放眩晕语音', 'voice'),
+        dizzy.choose('眩晕灵敏度', 'sensitivity', [['低', 'low'], ['正常', 'normal'], ['高', 'high']]),
+        { type: 'separator' },
+        { label: '立即恢复', click: () => sendCommand({ type: 'recover-dizziness' }) },
+      ] },
+    ],
+  };
 }
 
 function buildMenu(fromRightClick) {
@@ -1920,7 +3225,7 @@ function buildMenu(fromRightClick) {
       click: () => toggleChat(),
     });
     items.push({
-      label: '快速设置…',
+      label: '设置中心…',
       click: () => openSettingsWindow(false),
     });
     items.push({ type: 'separator' });
@@ -1934,7 +3239,6 @@ function buildMenu(fromRightClick) {
           click: () => sendAction(name),
         })),
       });
-      items.push({ type: 'separator' });
     }
     items.push({
       label: '回到待机',
@@ -1943,11 +3247,32 @@ function buildMenu(fromRightClick) {
         if (petState.base) sendBase(petState.base);
       },
     });
+    if (petState.view === 'q') {
+      items.push({
+        label: 'Q版快捷动作',
+        submenu: [
+          { label: '转个圈', click: () => sendCommand({ type: 'q-twirl' }) },
+          { label: '立即恢复眩晕', click: () => sendCommand({ type: 'recover-dizziness' }) },
+          { type: 'separator' },
+          { label: '设置当前位置为原点', enabled: !chatVisible, click: () => travel.mark() },
+          { label: '返回原位', enabled: !chatVisible, click: () => travel.back() },
+        ],
+      });
+    }
+    items.push({ type: 'separator' });
     items.push({
       label: '视角切换',
       submenu: [
-        { label: '全身', type: 'radio', checked: viewMode === 'full', click: () => applyView('full') },
-        { label: '半身', type: 'radio', checked: viewMode === 'head', click: () => applyView('head') },
+        // 只勾选已经渲染成功的视角，Q 版首次异步加载失败时仍可操作原模型。
+        { label: '全身', type: 'radio', checked: petState.view === 'full', click: () => applyView('full') },
+        { label: '半身', type: 'radio', checked: petState.view === 'head', click: () => applyView('head') },
+        { label: 'Q版', type: 'radio', checked: petState.view === 'q', click: () => applyView('q') },
+        { type: 'separator' },
+        {
+          label: '恢复当前视角大小（' + Math.round(viewScales[petBase.view] * 100) + '% → 100%）',
+          enabled: viewScales[petBase.view] !== 1,
+          click: () => setViewScale(1),
+        },
       ],
     });
     const voices = availableVoices.length ? availableVoices : scanLocalVoices();
@@ -1974,72 +3299,36 @@ function buildMenu(fromRightClick) {
       submenu: voiceSubmenu,
     });
     items.push({
-      label: '功能开关',
+      label: '语音输入模式',
       submenu: [
         {
-          label: '语音引擎（热切换）',
-          submenu: TTS_PROVIDER_LABELS.map((p) => ({
-            label: p.label,
-            type: 'radio',
-            checked: ttsProvider() === p.id,
-            click: () => switchTtsProvider(p.id),
-          })),
+          label: '唤醒词持续监听（KWS）',
+          type: 'radio',
+          checked: voiceInputMode() === 'kws',
+          click: () => setVoiceInputMode('kws'),
         },
         {
-          label: '离线语音唤醒（KWS）',
-          type: 'checkbox',
-          checked: !!(APP_CONFIG.kws && APP_CONFIG.kws.enabled !== false),
-          click: (item) => setKwsEnabled(item.checked),
+          label: '免唤醒自由对话（直聊 · VAD）',
+          type: 'radio',
+          checked: voiceInputMode() === 'vad',
+          click: () => setVoiceInputMode('vad'),
         },
         {
-          label: '声纹验证模式',
-          submenu: [
-            {
-              label: '只在唤醒阶段',
-              type: 'radio',
-              checked: voiceprintMode() === 'wake',
-              click: () => setVoiceprintMode('wake'),
-            },
-            {
-              label: '每句都校验',
-              type: 'radio',
-              checked: voiceprintMode() === 'all',
-              click: () => setVoiceprintMode('all'),
-            },
-            {
-              label: '完全关闭（全部放行）',
-              type: 'radio',
-              checked: voiceprintMode() === 'off',
-              click: () => setVoiceprintMode('off'),
-            },
-          ],
+          label: `按住热键说话（纯 ASR · ${pttHotkey().label}）`,
+          type: 'radio',
+          checked: voiceInputMode() === 'ptt',
+          click: () => setVoiceInputMode('ptt'),
         },
         {
-          label: '声纹不匹配时回复',
-          type: 'checkbox',
-          checked: !!(APP_CONFIG.voiceprint && APP_CONFIG.voiceprint.reply_on_mismatch),
-          click: (item) =>
-            updateConfigSection('voiceprint', { reply_on_mismatch: !!item.checked }),
+          label: '关闭语音输入',
+          type: 'radio',
+          checked: voiceInputMode() === 'off',
+          click: () => setVoiceInputMode('off'),
         },
+        { type: 'separator' },
         {
-          label: '情绪音色切换',
-          type: 'checkbox',
-          checked: !!(APP_CONFIG.emotion && APP_CONFIG.emotion.enabled),
-          click: (item) => setFeatureEnabled('emotion', item.checked),
-        },
-        {
-          label: '显示情绪徽标',
-          type: 'checkbox',
-          checked: !!(APP_CONFIG.ui && APP_CONFIG.ui.showEmotionBadge),
-          click: (item) => updateConfigSection('ui', { showEmotionBadge: !!item.checked }),
-        },
-        {
-          label: '语音设备（重启语音服务）',
-          submenu: [
-            { label: '自动', type: 'radio', checked: ttsDevice() === 'auto', click: () => setTtsDevice('auto') },
-            { label: 'CPU', type: 'radio', checked: ttsDevice() === 'cpu', click: () => setTtsDevice('cpu') },
-            { label: 'GPU', type: 'radio', checked: ttsDevice() === 'gpu', click: () => setTtsDevice('gpu') },
-          ],
+          label: `设置说话热键…（当前：${pttHotkey().label}）`,
+          click: () => openHotkeyDialog(),
         },
       ],
     });
@@ -2053,6 +3342,42 @@ function buildMenu(fromRightClick) {
       },
     });
     items.push({ type: 'separator' });
+    items.push({
+      label: '关于与鸣谢',
+      click: async () => {
+        const version = app.getVersion ? app.getVersion() : '1.1.1';
+        const author = {
+          name: '全岛饭盒',
+          url: 'https://www.douyin.com/user/MS4wLjABAAAA4243tNuLLDr8sFQVHuHFRhs46NVwYyzLnkWGgwgbL9w',
+        };
+        const credits = [
+          { name: 'doro芽儿🌱', url: 'https://v.douyin.com/zWbygadww7s/' },
+          { name: 'UU酱', url: 'https://v.douyin.com/t2CfPyDEypA/' },
+          { name: '雪飘岩流', url: 'https://v.douyin.com/DohNiPOAM3w/' },
+        ];
+        const links = [author, ...credits];
+        const res = await dialog.showMessageBox(activeDialogParent(), {
+          type: 'info',
+          title: '关于赛莲桌宠',
+          message: `赛莲 AI 桌宠 (SirenPet) v${version}`,
+          detail: [
+            `作者：${author.name}`,
+            '',
+            '特别鸣谢 & 喜爱主播推荐（抖音）：',
+            ...credits.map((c) => `• ${c.name}`),
+            '',
+            '点击下方按钮可直达对应抖音主页，感谢每一位陪伴赛莲的王子殿下！',
+          ].join('\n'),
+          buttons: ['确定', '作者', ...credits.map((c) => c.name)],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        if (res.response >= 1 && res.response <= links.length) {
+          shell.openExternal(links[res.response - 1].url).catch(() => {});
+        }
+      },
+    });
     items.push({ label: '退出', click: () => app.quit() });
   }
   return items;
@@ -2249,6 +3574,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  flushViewScales();
   stopDrag();
   closeSplash();
   if (bridge) bridge.close();

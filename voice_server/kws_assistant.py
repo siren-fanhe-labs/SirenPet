@@ -209,12 +209,33 @@ def parse_kws_settings(config):
     raw_keywords = kws_cfg.get("keywords")
     keywords_fp = json.dumps(raw_keywords, ensure_ascii=False, sort_keys=True) if isinstance(raw_keywords, list) else ""
 
+    raw_mode = str(kws_cfg.get("input_mode") or "").strip().lower()
+    if raw_mode in ("kws", "vad", "ptt", "off"):
+        input_mode = raw_mode
+    elif kws_cfg.get("enabled") is False:
+        input_mode = "off"
+    else:
+        input_mode = "kws"
+
+    raw_hotkey = kws_cfg.get("ptt_hotkey")
+    if isinstance(raw_hotkey, dict):
+        try:
+            hotkey_vk = int(raw_hotkey.get("vk") or 0xA3)
+        except (TypeError, ValueError):
+            hotkey_vk = 0xA3
+        hotkey_label = str(raw_hotkey.get("label") or "").strip() or "右 Ctrl"
+        hotkey_code = str(raw_hotkey.get("code") or "").strip() or "ControlRight"
+    else:
+        hotkey_vk, hotkey_code, hotkey_label = 0xA3, "ControlRight", "右 Ctrl"
+
     return {
         "wake_reply": wake_reply,
         "exit_reply": exit_reply,
         "exit_keywords": exit_keywords,
         "timeout_replies": timeout_replies,
         "keywords_fp": keywords_fp,
+        "input_mode": input_mode,
+        "ptt_hotkey": {"vk": hotkey_vk, "code": hotkey_code, "label": hotkey_label},
     }
 
 
@@ -250,7 +271,7 @@ def build_kws(config=None):
             decoder=decoder,
             joiner=joiner,
             keywords_file=kw_path,
-            num_threads=2,
+            num_threads=1,
             sample_rate=SAMPLE_RATE,
             feature_dim=80,
             max_active_paths=4,
@@ -355,12 +376,52 @@ def transcribe(recognizer, samples):
     return stream.result.text.strip()
 
 
+BUILTIN_ASR_FIXUPS = {
+    "悠悠酱": "UU酱",
+    "优优酱": "UU酱",
+    "幽幽酱": "UU酱",
+    "柚柚酱": "UU酱",
+    "又又酱": "UU酱",
+    "油油酱": "UU酱",
+    "游游酱": "UU酱",
+    "由由酱": "UU酱",
+    "亚尔": "芽儿",
+    "雅儿": "芽儿",
+    "雅尔": "芽儿",
+    "亚儿": "芽儿",
+    "牙儿": "芽儿",
+    "芽尔": "芽儿",
+    "呀儿": "芽儿",
+    "多肉芽儿": "doro芽儿",
+    "多洛芽儿": "doro芽儿",
+    "朵洛芽儿": "doro芽儿",
+    "多罗芽儿": "doro芽儿",
+    "哆啰芽儿": "doro芽儿",
+    "雪飘延流": "雪飘岩流",
+    "雪飘严流": "雪飘岩流",
+    "雪飘言流": "雪飘岩流",
+    "雪飘炎流": "雪飘岩流",
+    "雪飘颜流": "雪飘岩流",
+    "雪飘研流": "雪飘岩流",
+    "雪飘盐流": "雪飘岩流",
+    "血飘岩流": "雪飘岩流",
+    "全导饭盒": "全岛饭盒",
+    "全道饭盒": "全岛饭盒",
+    "全倒饭盒": "全岛饭盒",
+    "全岛饭合": "全岛饭盒",
+    "全岛饭和": "全岛饭盒",
+}
+
+
 def apply_asr_fixups(text, fixups):
-    """按 config.asr.fixups 纠正专有名词的 ASR 误识别。"""
-    if not text or not fixups:
+    """按内置纠错表 + config.asr.fixups 纠正专有名词的 ASR 误识别。"""
+    if not text:
         return text
+    merged = dict(BUILTIN_ASR_FIXUPS)
+    if isinstance(fixups, dict):
+        merged.update(fixups)
     applied = []
-    for wrong, right in fixups.items():
+    for wrong, right in merged.items():
         if not wrong or right is None:
             continue
         if wrong in text:
@@ -650,10 +711,385 @@ def verify_voiceprint(voiceprint, samples):
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
+def _normalize_device_label(name: str) -> str:
+    """去除 Chromium/Windows 设备名前缀（如 '默认 - ' / 'Default - '）并小写化，便于跨 API 匹配。"""
+    text = str(name or "").strip()
+    for prefix in ("默认 - ", "通信 - ", "Default - ", "Communications - "):
+        if text.lower().startswith(prefix.lower()):
+            text = text[len(prefix):].strip()
+    return text.lower()
+
+
+def resolve_input_device(preferred_name: str = "") -> tuple[int | None, str]:
+    """按配置名称解析 sounddevice 输入设备索引；空或未找到时回退系统默认（0 麦克风时不崩溃）。"""
+    try:
+        default_dev = sd.query_devices(kind="input")
+        default_name = str(default_dev.get("name", "系统默认")) if isinstance(default_dev, dict) else "系统默认"
+    except Exception:
+        default_name = "无可用麦克风"
+
+    target_raw = str(preferred_name or "").strip()
+    if not target_raw:
+        return None, default_name
+
+    target_norm = _normalize_device_label(target_raw)
+    if not target_norm:
+        return None, default_name
+
+    try:
+        devices = sd.query_devices()
+    except Exception:
+        return None, default_name
+
+    try:
+        default_hostapi = int(sd.default.hostapi)
+    except Exception:
+        default_hostapi = -1
+
+    inputs = []
+    for idx, dev in enumerate(devices):
+        if int(dev.get("max_input_channels", 0) or 0) <= 0:
+            continue
+        dev_name = str(dev.get("name", "")).strip()
+        dev_norm = _normalize_device_label(dev_name)
+        is_def_api = 1 if int(dev.get("hostapi", -1)) == default_hostapi else 0
+        inputs.append((is_def_api, idx, dev_name, dev_norm))
+
+    # 优先默认 HostAPI，其次按精确匹配 -> 双向包含匹配（兼容 Windows MME 31 字符截断）
+    inputs.sort(key=lambda item: (-item[0], item[1]))
+    for _, idx, dev_name, dev_norm in inputs:
+        if dev_norm == target_norm:
+            return idx, dev_name
+    for _, idx, dev_name, dev_norm in inputs:
+        if dev_norm and (target_norm in dev_norm or dev_norm in target_norm):
+            return idx, dev_name
+
+    print(f"[mic] 未找到指定麦克风「{target_raw}」，回退系统默认：{default_name}")
+    return None, default_name
+
+
+def _open_input_stream(device_index, callback):
+    """打开麦克风输入流：优先 16kHz，若设备仅支持 44.1k/48k（如部分声卡/蓝牙耳机）则自动线性重采样到 16kHz。"""
+    try:
+        stream = sd.InputStream(
+            device=device_index,
+            samplerate=SAMPLE_RATE,
+            channels=MIC_CHANNELS,
+            dtype="float32",
+            blocksize=BLOCK_SIZE,
+            callback=callback,
+        )
+        return stream, SAMPLE_RATE
+    except Exception as first_err:
+        try:
+            dev_info = sd.query_devices(device_index if device_index is not None else sd.default.device[0])
+            native_sr = int(round(float(dev_info.get("default_samplerate") or 48000)))
+        except Exception:
+            native_sr = 48000
+        if native_sr <= 0 or native_sr == SAMPLE_RATE:
+            raise first_err
+
+        native_block = max(1, int(round(BLOCK_SIZE * native_sr / SAMPLE_RATE)))
+
+        def _resampled_callback(indata, frames, time_info, status):
+            mono = indata[:, 0]
+            out_len = max(1, int(round(mono.size * SAMPLE_RATE / native_sr)))
+            xp = np.linspace(0.0, 1.0, num=mono.size, endpoint=False)
+            x = np.linspace(0.0, 1.0, num=out_len, endpoint=False)
+            resampled = np.interp(x, xp, mono).astype(np.float32, copy=False)
+            callback(resampled.reshape(-1, 1), out_len, time_info, status)
+
+        stream = sd.InputStream(
+            device=device_index,
+            samplerate=native_sr,
+            channels=MIC_CHANNELS,
+            dtype="float32",
+            blocksize=native_block,
+            callback=_resampled_callback,
+        )
+        print(f"[mic] 设备不支持 16000Hz，已自动以 {native_sr}Hz 采集并实时重采样至 16000Hz")
+        return stream, native_sr
+
+
+def _is_vk_pressed(vk_code: int) -> bool:
+    """Windows 零依赖检测物理按键是否处于按下状态（无需全局钩子或管理员权限）。"""
+    if os.name != "nt" or not vk_code:
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.user32.GetAsyncKeyState(int(vk_code)) & 0x8000)
+    except Exception:
+        return False
+
+
+def run_ptt_loop(config: dict, kws_settings: dict) -> None:
+    """按住热键说话模式（纯 ASR）：跳过 KWS 与 VAD，平时 0 推理占用，松开立刻识别。"""
+    asr = build_asr()
+    asr_fixups = config.get("asr", {}).get("fixups", {}) or {}
+    voiceprint = build_voiceprint(config)
+    voiceprint_mode_value = voiceprint_mode(config)
+    vp_config = config.get("voiceprint") or {}
+    voiceprint_reply_on_mismatch = bool(vp_config.get("reply_on_mismatch", True))
+    voiceprint_mismatch_reply = str(vp_config.get("mismatch_reply", "")).strip()
+    voiceprint_mismatch_emotion = str(vp_config.get("mismatch_emotion", "angry")).strip() or "angry"
+    voiceprint_fp = voiceprint_fingerprint(config)
+    config_mtime_value = config_mtime()
+    voice_mtime_value = voice_file_mtime(config)
+    next_config_check = time.monotonic() + VOICEPRINT_RELOAD_INTERVAL
+
+    hotkey = kws_settings["ptt_hotkey"]
+    hotkey_vk = int(hotkey["vk"])
+    hotkey_label = str(hotkey["label"])
+
+    preferred_mic = (
+        os.environ.get("SIREN_INPUT_DEVICE", "").strip()
+        or str((config.get("audio") or {}).get("inputDeviceName") or "").strip()
+    )
+    input_device_index, input_device_name = resolve_input_device(preferred_mic)
+    print(f"[mic] 输入设备：{input_device_name}" + (f" (index={input_device_index})" if input_device_index is not None else " (默认)"))
+    print(f"[ptt] 纯 ASR 按住说话已就绪：按住【{hotkey_label}】(vk={hotkey_vk}) 说话，松开识别……")
+
+    recording = False
+    ptt_chunks: list[np.ndarray] = []
+    ptt_samples = 0
+    ptt_lock = threading.Lock()
+    max_ptt_samples = SAMPLE_RATE * 30  # 单次最长 30 秒，防忘松手内存无限涨
+    min_ptt_samples = int(SAMPLE_RATE * 0.25)
+
+    def on_ptt_audio(indata, frames, time_info, status):
+        nonlocal ptt_samples
+        if status:
+            print(f"[mic] {status}", file=sys.stderr)
+        if not recording:
+            return
+        with ptt_lock:
+            if not recording or ptt_samples >= max_ptt_samples:
+                return
+            chunk = indata[:, 0].copy()
+            ptt_chunks.append(chunk)
+            ptt_samples += chunk.size
+
+    was_down = False
+    try:
+        stream, _sr = _open_input_stream(input_device_index, on_ptt_audio)
+    except Exception as exc:
+        print(f"[mic] 打开麦克风失败（{input_device_name}）：{exc}，请检查麦克风连接或权限", file=sys.stderr)
+        return
+
+    with stream:
+        while True:
+            check_now = time.monotonic()
+            if check_now >= next_config_check:
+                next_config_check = check_now + VOICEPRINT_RELOAD_INTERVAL
+                mtime = config_mtime()
+                if mtime and mtime != config_mtime_value:
+                    config_mtime_value = mtime
+                    config = load_config()
+                    asr_fixups = config.get("asr", {}).get("fixups", {}) or {}
+                    next_settings = parse_kws_settings(config)
+                    next_hk = next_settings["ptt_hotkey"]
+                    if int(next_hk["vk"]) != hotkey_vk or str(next_hk["label"]) != hotkey_label:
+                        hotkey_vk = int(next_hk["vk"])
+                        hotkey_label = str(next_hk["label"])
+                        print(f"[ptt] 热键已热更新为：【{hotkey_label}】(vk={hotkey_vk})")
+                    fingerprint = voiceprint_fingerprint(config)
+                    v_mtime = voice_file_mtime(config)
+                    if fingerprint != voiceprint_fp or v_mtime != voice_mtime_value:
+                        voiceprint = build_voiceprint(config)
+                        voiceprint_mode_value = voiceprint_mode(config)
+                        vp_cfg = config.get("voiceprint") or {}
+                        voiceprint_reply_on_mismatch = bool(vp_cfg.get("reply_on_mismatch", True))
+                        voiceprint_mismatch_reply = str(vp_cfg.get("mismatch_reply", "")).strip()
+                        voiceprint_mismatch_emotion = str(vp_cfg.get("mismatch_emotion", "angry")).strip() or "angry"
+                        voiceprint_fp = fingerprint
+                        voice_mtime_value = v_mtime
+
+            is_down = _is_vk_pressed(hotkey_vk)
+            if is_down and not was_down:
+                with ptt_lock:
+                    ptt_chunks.clear()
+                    ptt_samples = 0
+                    recording = True
+                print(f"[ptt] 开始录音（按住 {hotkey_label}）…")
+            elif not is_down and was_down:
+                with ptt_lock:
+                    recording = False
+                    captured = list(ptt_chunks)
+                    total = ptt_samples
+                    ptt_chunks.clear()
+                    ptt_samples = 0
+                if total < min_ptt_samples or not captured:
+                    print("[ptt] 按住时间过短，已忽略")
+                else:
+                    samples = np.concatenate(tuple(captured))
+                    dur = samples.size / SAMPLE_RATE
+                    print(f"[ptt] 松开按键，收到 {dur:.2f}s 音频，开始 ASR 识别…")
+                    vp_ok = True
+                    if voiceprint and voiceprint_mode_value == "all":
+                        vp_ok, sim = verify_voiceprint(voiceprint, samples)
+                        print(f"[voiceprint] PTT 校验 sim={sim:.3f} ok={vp_ok}")
+                        if not vp_ok and voiceprint_reply_on_mismatch and voiceprint_mismatch_reply:
+                            send_to_frontend(
+                                voiceprint_mismatch_reply,
+                                bypass_llm=True,
+                                emotion=voiceprint_mismatch_emotion,
+                            )
+                    if vp_ok:
+                        text = transcribe(asr, samples)
+                        if text:
+                            text = apply_asr_fixups(text, asr_fixups)
+                        if text and not is_meaningless_asr(text):
+                            print(f"[ptt] 识别结果：{text}")
+                            send_to_frontend(text)
+                        else:
+                            print(f"[ptt] 识别为空或无效：{text!r}")
+
+            was_down = is_down
+            time.sleep(0.025)
+
+
+def run_vad_loop(config: dict, kws_settings: dict) -> None:
+    """免唤醒自由对话模式（VAD + ASR）：跳过 KWS，检测到人声自动切段识别，支持回声保护与声纹校验。"""
+    vad = build_vad()
+    asr = build_asr()
+    asr_fixups = config.get("asr", {}).get("fixups", {}) or {}
+    voiceprint = build_voiceprint(config)
+    voiceprint_mode_value = voiceprint_mode(config)
+    vp_config = config.get("voiceprint") or {}
+    voiceprint_reply_on_mismatch = bool(vp_config.get("reply_on_mismatch", True))
+    voiceprint_mismatch_reply = str(vp_config.get("mismatch_reply", "")).strip()
+    voiceprint_mismatch_emotion = str(vp_config.get("mismatch_emotion", "angry")).strip() or "angry"
+    voiceprint_fp = voiceprint_fingerprint(config)
+    config_mtime_value = config_mtime()
+    voice_mtime_value = voice_file_mtime(config)
+    next_config_check = time.monotonic() + VOICEPRINT_RELOAD_INTERVAL
+
+    audio_queue = queue.Queue()
+
+    def on_audio(indata, frames, time_info, status):
+        if status:
+            print(f"[mic] {status}", file=sys.stderr)
+        audio_queue.put(indata[:, 0].copy())
+
+    vad_tail = np.empty(0, dtype=np.float32)
+    was_speaking = False
+    next_speaking_poll = 0.0
+
+    def reset_vad():
+        nonlocal vad_tail
+        vad.reset()
+        pop_speech(vad)
+        vad_tail = np.empty(0, dtype=np.float32)
+
+    def feed_vad(samples):
+        nonlocal vad_tail
+        if vad_tail.size:
+            samples = np.concatenate((vad_tail, samples))
+        usable = samples.size - samples.size % VAD_WINDOW
+        for offset in range(0, usable, VAD_WINDOW):
+            vad.accept_waveform(samples[offset : offset + VAD_WINDOW])
+        vad_tail = samples[usable:]
+
+    preferred_mic = (
+        os.environ.get("SIREN_INPUT_DEVICE", "").strip()
+        or str((config.get("audio") or {}).get("inputDeviceName") or "").strip()
+    )
+    input_device_index, input_device_name = resolve_input_device(preferred_mic)
+    print(f"[mic] 输入设备：{input_device_name}" + (f" (index={input_device_index})" if input_device_index is not None else " (默认)"))
+    print(f"[vad] 免唤醒自由对话已就绪：直接开口说话即可（静音 {VAD_MIN_SILENCE}s 自动识别）……")
+
+    try:
+        stream, _sr = _open_input_stream(input_device_index, on_audio)
+    except Exception as exc:
+        print(f"[mic] 打开麦克风失败（{input_device_name}）：{exc}，请检查麦克风连接或权限", file=sys.stderr)
+        return
+
+    with stream:
+        while True:
+            check_now = time.monotonic()
+            if check_now >= next_config_check:
+                next_config_check = check_now + VOICEPRINT_RELOAD_INTERVAL
+                mtime = config_mtime()
+                if mtime and mtime != config_mtime_value:
+                    config_mtime_value = mtime
+                    config = load_config()
+                    asr_fixups = config.get("asr", {}).get("fixups", {}) or {}
+                    fingerprint = voiceprint_fingerprint(config)
+                    v_mtime = voice_file_mtime(config)
+                    if fingerprint != voiceprint_fp or v_mtime != voice_mtime_value:
+                        voiceprint = build_voiceprint(config)
+                        voiceprint_mode_value = voiceprint_mode(config)
+                        vp_cfg = config.get("voiceprint") or {}
+                        voiceprint_reply_on_mismatch = bool(vp_cfg.get("reply_on_mismatch", True))
+                        voiceprint_mismatch_reply = str(vp_cfg.get("mismatch_reply", "")).strip()
+                        voiceprint_mismatch_emotion = str(vp_cfg.get("mismatch_emotion", "angry")).strip() or "angry"
+                        voiceprint_fp = fingerprint
+                        voice_mtime_value = v_mtime
+
+            try:
+                chunk = audio_queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+
+            now = time.monotonic()
+            if ENABLE_ECHO_GUARD:
+                speaking = was_speaking
+                if now >= next_speaking_poll:
+                    speaking = pet_is_speaking()
+                    next_speaking_poll = now + SPEAKING_POLL_INTERVAL
+                    if speaking != was_speaking:
+                        reset_vad()
+                        was_speaking = speaking
+                if speaking:
+                    continue
+
+            feed_vad(chunk)
+            if vad.empty():
+                continue
+
+            speech = pop_speech(vad)
+            reset_vad()
+            if speech.size == 0:
+                continue
+
+            if voiceprint is not None and voiceprint_mode_value != "off":
+                ok, score = verify_voiceprint(voiceprint, speech)
+                print(
+                    f"[voiceprint] vad similarity={score:.3f} "
+                    f"(mode={voiceprint_mode_value}, threshold={voiceprint['threshold']:.2f})"
+                )
+                if not ok:
+                    print("[REJECT] 声纹不匹配，忽略这段语音")
+                    if voiceprint_reply_on_mismatch and voiceprint_mismatch_reply:
+                        send_to_frontend(
+                            voiceprint_mismatch_reply,
+                            bypass_llm=True,
+                            event="voiceprint_reject",
+                            emotion=voiceprint_mismatch_emotion,
+                        )
+                    continue
+
+            duration = speech.size / SAMPLE_RATE
+            print(f"[vad] 收到 {duration:.2f}s 语音，识别中……")
+            text = transcribe(asr, speech)
+            text = apply_asr_fixups(text, asr_fixups)
+            if text and not is_meaningless_asr(text):
+                print(f"[vad] 识别结果：{text}")
+                send_to_frontend(text, event="voice")
+            else:
+                print(f"[vad] 忽略空/无意义识别：{text!r}")
+
+
 def main():
     # 先读取 config.json，支持自定义中文唤醒词与应答语，并支持运行期热更新
     config = load_config()
     kws_settings = parse_kws_settings(config)
+    if kws_settings["input_mode"] == "ptt":
+        run_ptt_loop(config, kws_settings)
+        return
+    if kws_settings["input_mode"] == "vad":
+        run_vad_loop(config, kws_settings)
+        return
     kws_pending_reload = False
 
     kws = build_kws(config)
@@ -693,6 +1129,12 @@ def main():
     # IDLE 下用块队列保留最近几秒音频，避免每 32ms 拷贝整段 40k 采样数组
     wake_chunks = deque()
     wake_samples = 0
+    # IDLE 静音门限省电：彻底安静超过 1.6s 时暂停 KWS 解码，有声音瞬间先补喂 0.35s 预缓冲防吞首字
+    KWS_SILENCE_RMS = 0.004
+    KWS_HANGOVER_SEC = 1.6
+    idle_preroll = deque(maxlen=12)
+    kws_active_until = 0.0
+    kws_awake = False
 
     def clear_wake_buffer():
         nonlocal wake_samples
@@ -750,17 +1192,21 @@ def main():
             vad.accept_waveform(samples[offset:offset + VAD_WINDOW])
         vad_tail = samples[usable:].copy()
 
-    device = sd.query_devices(kind="input")
-    print(f"[mic] 输入设备：{device['name']}")
+    preferred_mic = (
+        os.environ.get("SIREN_INPUT_DEVICE", "").strip()
+        or str((config.get("audio") or {}).get("inputDeviceName") or "").strip()
+    )
+    input_device_index, input_device_name = resolve_input_device(preferred_mic)
+    print(f"[mic] 输入设备：{input_device_name}" + (f" (index={input_device_index})" if input_device_index is not None else " (默认)"))
     print(f"[fsm] {state.value}：等待唤醒词……（Ctrl+C 退出）")
 
-    with sd.InputStream(
-        samplerate=SAMPLE_RATE,
-        channels=MIC_CHANNELS,
-        dtype="float32",
-        blocksize=BLOCK_SIZE,
-        callback=on_audio,
-    ):
+    try:
+        stream, _sr = _open_input_stream(input_device_index, on_audio)
+    except Exception as exc:
+        print(f"[mic] 打开麦克风失败（{input_device_name}）：{exc}，请检查麦克风连接或权限", file=sys.stderr)
+        return
+
+    with stream:
         while True:
             # 定时检查 config.json 与声纹文件：右键改开关或重新注册声纹后自动热更新
             check_now = time.monotonic()
@@ -862,11 +1308,26 @@ def main():
                     continue
 
             # ===============================================================
-            # IDLE：持续喂 KWS
+            # IDLE：静音门限 + 按需喂 KWS（彻底安静时跳过重复解码，显著省 CPU）
             # ===============================================================
             if state is State.IDLE:
                 # 滚动保留最近几秒音频，命中唤醒词后用它做声纹验证
                 append_wake_chunk(chunk)
+
+                rms = float(np.sqrt(np.mean(chunk * chunk))) if chunk.size else 0.0
+                if rms >= KWS_SILENCE_RMS:
+                    kws_active_until = now + KWS_HANGOVER_SEC
+                    if not kws_awake:
+                        kws_awake = True
+                        for pre in idle_preroll:
+                            kws_stream.accept_waveform(SAMPLE_RATE, pre)
+                        idle_preroll.clear()
+                elif now > kws_active_until:
+                    if kws_awake:
+                        kws.reset_stream(kws_stream)
+                        kws_awake = False
+                    idle_preroll.append(chunk)
+                    continue
 
                 kws_stream.accept_waveform(SAMPLE_RATE, chunk)
                 while kws.is_ready(kws_stream):

@@ -11,7 +11,7 @@
 
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
-datas = []
+datas = [("native_cuda_server.py", ".")]
 binaries = []
 
 for pkg in ("g2pM", "jieba", "jieba_fast", "pypinyin", "cn2an", "genie_tts", "huggingface_hub", "onnxruntime", "edge_tts", "certifi"):
@@ -55,6 +55,7 @@ hiddenimports += [
     "providers.openai_tts",
     "tts_cache",
     "voice_registry",
+    "hardware_probe",
     "genie_tts.G2P.Chinese.ChineseG2P",
     "genie_tts.G2P.Chinese.ToneSandhi",
     "genie_tts.G2P.Chinese.CorrectPronunciation",

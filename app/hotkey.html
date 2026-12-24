@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline';"
+  />
+  <title>绑定说话热键</title>
+  <style>
+    :root {
+      --ink: #eef1ff;
+      --dim: #9aa4c4;
+      --accent: #ff86c8;
+      --stroke: rgba(255, 255, 255, 0.14);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: linear-gradient(155deg, #251d3a 0%, #151223 70%, #110f1d 100%);
+      color: var(--ink);
+      font: 13px/1.55 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+    .box {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      padding: 16px 20px;
+      gap: 12px;
+      border: 1px solid var(--stroke);
+      border-radius: 14px;
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      -webkit-app-region: drag;
+    }
+    .title {
+      font-size: 14px;
+      font-weight: 700;
+      background: linear-gradient(90deg, #ffd0ea, #b9e6ff);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .close-btn {
+      -webkit-app-region: no-drag;
+      border: 1px solid var(--stroke);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--dim);
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .close-btn:hover { background: rgba(255, 118, 136, 0.28); color: #fff; }
+    .stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border-radius: 12px;
+      border: 1px dashed rgba(255, 134, 200, 0.45);
+      background: rgba(10, 8, 18, 0.48);
+      padding: 12px;
+      text-align: center;
+    }
+    .key-pill {
+      display: inline-block;
+      padding: 5px 14px;
+      border-radius: 10px;
+      background: rgba(255, 134, 200, 0.18);
+      border: 1px solid rgba(255, 134, 200, 0.55);
+      color: #fff;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+    }
+    .hint {
+      font-size: 12px;
+      color: var(--dim);
+    }
+    .foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11.5px;
+      color: var(--dim);
+    }
+    .btn {
+      padding: 5px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--stroke);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--ink);
+      font: inherit;
+      cursor: pointer;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.14); }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="head">
+      <div class="title">绑定按住说话热键</div>
+      <button class="close-btn" id="btn-close" type="button" title="取消">✕</button>
+    </div>
+    <div class="stage">
+      <div class="key-pill" id="key-display">等待按键…</div>
+      <div class="hint" id="key-hint">请直接按下你想绑定的键盘按键（推荐使用 右 Ctrl / 右 Alt / F8）</div>
+    </div>
+    <div class="foot">
+      <span id="current-label">当前热键：右 Ctrl</span>
+      <button class="btn" id="btn-cancel" type="button">取消（Esc）</button>
+    </div>
+  </div>
+  <script>
+    (() => {
+      const host = window.hotkeyHost;
+      const display = document.getElementById('key-display');
+      const hint = document.getElementById('key-hint');
+      const curLabel = document.getElementById('current-label');
+      let busy = false;
+
+      const CODE_MAP = {
+        ControlRight: { vk: 0xA3, label: '右 Ctrl' },
+        ControlLeft: { vk: 0xA2, label: '左 Ctrl', risky: true },
+        AltRight: { vk: 0xA5, label: '右 Alt' },
+        AltLeft: { vk: 0xA4, label: '左 Alt', risky: true },
+        ShiftRight: { vk: 0xA1, label: '右 Shift' },
+        ShiftLeft: { vk: 0xA0, label: '左 Shift', risky: true },
+        CapsLock: { vk: 0x14, label: 'CapsLock' },
+        Backquote: { vk: 0xC0, label: '` (~)' },
+        Tab: { vk: 0x09, label: 'Tab', risky: true },
+        Space: { vk: 0x20, label: 'Space 空格', risky: true },
+        Enter: { vk: 0x0D, label: 'Enter 回车', risky: true },
+        Backspace: { vk: 0x08, label: 'Backspace', risky: true },
+        Insert: { vk: 0x2D, label: 'Insert' },
+        Delete: { vk: 0x2E, label: 'Delete' },
+        Home: { vk: 0x24, label: 'Home' },
+        End: { vk: 0x23, label: 'End' },
+        PageUp: { vk: 0x21, label: 'PageUp' },
+        PageDown: { vk: 0x22, label: 'PageDown' },
+        Pause: { vk: 0x13, label: 'Pause' },
+        ScrollLock: { vk: 0x91, label: 'ScrollLock' },
+        Minus: { vk: 0xBD, label: '-' },
+        Equal: { vk: 0xBB, label: '=' },
+        BracketLeft: { vk: 0xDB, label: '[' },
+        BracketRight: { vk: 0xDD, label: ']' },
+        Backslash: { vk: 0xDC, label: '\\' },
+        Semicolon: { vk: 0xBA, label: ';' },
+        Quote: { vk: 0xDE, label: "'" },
+        Comma: { vk: 0xBC, label: ',' },
+        Period: { vk: 0xBE, label: '.' },
+        Slash: { vk: 0xBF, label: '/' },
+        NumpadMultiply: { vk: 0x6A, label: '小键盘 *' },
+        NumpadAdd: { vk: 0x6B, label: '小键盘 +' },
+        NumpadSubtract: { vk: 0x6D, label: '小键盘 -' },
+        NumpadDecimal: { vk: 0x6E, label: '小键盘 .' },
+        NumpadDivide: { vk: 0x6F, label: '小键盘 /' },
+      };
+
+      function mapKeyEvent(e) {
+        if (CODE_MAP[e.code]) return { code: e.code, ...CODE_MAP[e.code] };
+        const fn = /^F(\d{1,2})$/.exec(e.code);
+        if (fn) {
+          const n = Number(fn[1]);
+          if (n >= 1 && n <= 12) return { code: e.code, vk: 0x6F + n, label: `F${n}` };
+        }
+        const letter = /^Key([A-Z])$/.exec(e.code);
+        if (letter) {
+          const ch = letter[1];
+          return { code: e.code, vk: ch.charCodeAt(0), label: ch, risky: true };
+        }
+        const digit = /^Digit([0-9])$/.exec(e.code);
+        if (digit) {
+          const ch = digit[1];
+          return { code: e.code, vk: ch.charCodeAt(0), label: ch, risky: true };
+        }
+        const num = /^Numpad([0-9])$/.exec(e.code);
+        if (num) {
+          const n = Number(num[1]);
+          return { code: e.code, vk: 0x60 + n, label: `小键盘 ${n}` };
+        }
+        return null;
+      }
+
+      if (host && host.getCurrent) {
+        host.getCurrent().then((cur) => {
+          if (cur && cur.label) curLabel.textContent = `当前热键：${cur.label}`;
+        }).catch(() => {});
+      }
+
+      const close = () => { if (host && host.cancel) host.cancel(); };
+      document.getElementById('btn-close').addEventListener('click', close);
+      document.getElementById('btn-cancel').addEventListener('click', close);
+
+      window.addEventListener('keydown', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (busy || e.repeat) return;
+        if (e.code === 'Escape') {
+          close();
+          return;
+        }
+        const info = mapKeyEvent(e);
+        if (!info) {
+          hint.textContent = `暂不支持按键 ${e.code}，请换一个按键（如 右 Ctrl / 右 Alt / F8）`;
+          return;
+        }
+        busy = true;
+        display.textContent = info.label;
+        hint.textContent = '请在确认框中选择是否绑定该热键…';
+        try {
+          const res = await host.confirmKey(info);
+          if (res && res.retry) {
+            display.textContent = '等待按键…';
+            hint.textContent = '请重新按下你想绑定的按键（按 Esc 取消）';
+            busy = false;
+          }
+        } catch {
+          busy = false;
+        }
+      }, true);
+    })();
+  </script>
+</body>
+</html>

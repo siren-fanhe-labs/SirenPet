@@ -38,8 +38,9 @@ if str(HERE) not in sys.path:
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from hardware_probe import probe_system
 from providers.base import BaseTTSProvider, TTSRequest
 from providers.edge_tts_provider import EdgeTTSProvider
 from providers.genie_onnx import GenieOnnxProvider
@@ -118,7 +119,16 @@ def _resolve_config_path() -> Path:
 def load_config() -> dict[str, Any]:
     cfg_path = _resolve_config_path()
     try:
-        return json.loads(cfg_path.read_text(encoding="utf-8")) or {}
+        config = json.loads(cfg_path.read_text(encoding="utf-8")) or {}
+        dialogues = cfg_path.with_name("dialogues.json")
+        if dialogues.is_file():
+            try:
+                custom = json.loads(dialogues.read_text(encoding="utf-8"))
+                if isinstance(custom, dict):
+                    config["dialogues"] = custom
+            except (OSError, ValueError) as exc:
+                print(f"[voice_server] 读取自定义台词失败: {exc}")
+        return config
     except (OSError, ValueError) as exc:
         print(f"[voice_server] 读取配置失败({cfg_path}): {exc}")
         return {}
@@ -149,8 +159,10 @@ class VoiceGateway:
         self.provider_error: str = ""
         self.active_voice_id: str = ""
         self.pending_live_requests: int = 0
+        self._prewarm_active: bool = False
         self._prewarm_task: asyncio.Task[None] | None = None
         self._fixed_phrase_texts: set[str] = set()
+        self.hardware: dict[str, Any] = {}
         self.cache = self._init_cache(self.config)
         self._refresh_fixed_phrase_index()
 
@@ -158,6 +170,9 @@ class VoiceGateway:
         tts_cfg = config.get("tts") or {}
         enabled = tts_cfg.get("cache_enabled", True) is not False
         max_entries = int(tts_cfg.get("cache_max_entries") or 64)
+        if not tts_cfg.get("cache_max_entries"):
+            # 给自定义台词留出额外空间，避免重启预热时循环淘汰。
+            max_entries += sum(len(rows) for rows in config.get("dialogues", {}).values() if isinstance(rows, list))
         cache_dir = resolve_cache_dir(self.repo_root, _resolve_config_path())
         return TTSDiskCache(cache_dir=cache_dir, max_entries=max_entries, enabled=enabled)
 
@@ -317,6 +332,7 @@ class VoiceGateway:
 
                 t0 = time.perf_counter()
                 buf = bytearray()
+                aborted = False
                 async with self.lock:
                     if (
                         self.pending_live_requests > 0
@@ -325,10 +341,18 @@ class VoiceGateway:
                         or self.active_voice_id != expected_voice
                     ):
                         continue
-                    async for chunk in self.provider.synthesize_stream(req):
-                        if chunk:
-                            buf.extend(chunk)
-                if self.cache.put(key, bytes(buf)):
+                    self._prewarm_active = True
+                    try:
+                        async for chunk in self.provider.synthesize_stream(req):
+                            if self.pending_live_requests > 0:
+                                aborted = True
+                                self.provider.abort_current()
+                                break
+                            if chunk:
+                                buf.extend(chunk)
+                    finally:
+                        self._prewarm_active = False
+                if not aborted and self.cache.put(key, bytes(buf)):
                     cost_ms = int((time.perf_counter() - t0) * 1000)
                     print(f'[tts_cache] 后台预热已缓存: "{text[:18]}" ({cost_ms}ms)')
                 await asyncio.sleep(0.1)
@@ -341,7 +365,7 @@ class VoiceGateway:
         if name == "genie_onnx":
             return GenieOnnxProvider(config, self.repo_root)
         if name == "gpt_sovits":
-            return GptSovitsProvider(config)
+            return GptSovitsProvider(config, self.repo_root)
         if name == "edge_tts":
             return EdgeTTSProvider(config)
         if name == "openai_tts":
@@ -351,6 +375,13 @@ class VoiceGateway:
     async def startup(self) -> None:
         self.config = load_config()
         self.registry.refresh()
+        gsv_dir = str(((self.config.get("tts") or {}).get("gpt_sovits") or {}).get("gsv_dir") or "").strip()
+        self.hardware = await asyncio.to_thread(probe_system, self.repo_root, gsv_dir)
+        gpu = self.hardware.get("gpu") or {}
+        print(
+            f"[voice_server] 硬件探测: cpu={self.hardware.get('cpu_logical')}核 "
+            f"gpu={gpu.get('name') or '无N卡'} native_cuda_ready={self.hardware.get('native_cuda_ready')}"
+        )
         tts_cfg = self.config.get("tts") or {}
         preferred_provider = (
             os.environ.get("SIREN_TTS_PROVIDER", "").strip()
@@ -445,6 +476,7 @@ class VoiceGateway:
             "sample_rate": info.get("sample_rate", 32000),
             "voices_count": len(self.registry.list_packs()),
             "cache": self.cache.stats(),
+            "hardware": self.hardware,
             "details": info,
         }
 
@@ -569,10 +601,15 @@ async def tts_endpoint(request: Request):
     if gateway.provider is None:
         return JSONResponse(status_code=503, content={"error": "tts provider not initialized"})
 
+    if payload.get("preset") and not raw_ref:
+        tts_req.ref_audio_path, tts_req.prompt_text = gateway.resolve_effective_ref(
+            voice_pack, tts_req.emotion, raw_prompt=tts_req.prompt_text
+        )
+    cache_group = str(payload.get("cache_group") or "dialogue")
     cacheable = gateway.is_cacheable(tts_req)
     cache_key = gateway.cache_key_for(tts_req) if cacheable else ""
     if cache_key:
-        cached_wav = gateway.cache.get(cache_key)
+        cached_wav = gateway.cache.get(cache_key, cache_group)
         if cached_wav is not None:
             print(f'[tts_cache] 命中缓存: "{text[:18]}" ({len(cached_wav)} bytes)')
             return StreamingResponse(
@@ -581,8 +618,32 @@ async def tts_endpoint(request: Request):
                 headers={"Cache-Control": "no-store", "X-TTS-Cache": "HIT"},
             )
 
+    # 短预设等整句写盘后再返回，避免预热和试听重复合成同一 WAV。
+    if cache_key and payload.get("preset"):
+        async with gateway.lock:
+            if gateway.provider is None or gateway.active_voice_id != req_voice_id or gateway.cache_key_for(tts_req) != cache_key:
+                return JSONResponse(status_code=409, content={"error": "voice changed"})
+            wav = gateway.cache.get(cache_key, cache_group)
+            status = "HIT"
+            if wav is None:
+                buf = bytearray()
+                async for chunk in gateway.provider.synthesize_stream(tts_req):
+                    if chunk:
+                        buf.extend(chunk)
+                if not gateway.cache.put(cache_key, bytes(buf), cache_group):
+                    return JSONResponse(status_code=500, content={"error": "WAV cache write failed"})
+                wav = gateway.cache.get(cache_key, cache_group)
+                status = "MISS"
+            if not wav:
+                return JSONResponse(status_code=500, content={"error": "WAV cache read failed"})
+            return Response(wav, media_type="audio/wav",
+                            headers={"Cache-Control": "no-store", "X-TTS-Cache": status})
+
     async def _stream():
         gateway.pending_live_requests += 1
+        # 前台实时对话优先：若后台预热正占锁合成，立即打断让路
+        if gateway._prewarm_active and gateway.provider is not None:
+            gateway.provider.abort_current()
         collected = bytearray() if cache_key else None
         completed = False
         try:
@@ -597,7 +658,7 @@ async def tts_endpoint(request: Request):
         finally:
             gateway.pending_live_requests = max(0, gateway.pending_live_requests - 1)
             if completed and cache_key and collected:
-                gateway.cache.put(cache_key, bytes(collected))
+                gateway.cache.put(cache_key, bytes(collected), cache_group)
 
     return StreamingResponse(
         _stream(),

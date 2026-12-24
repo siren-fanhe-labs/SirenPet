@@ -6,13 +6,15 @@
     http-equiv="Content-Security-Policy"
     content="default-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;"
   />
-  <title>SirenPet 快速设置</title>
+  <title>SirenPet 设置中心</title>
   <style>
     :root {
       --ink: #eef1ff;
       --dim: #9aa4c4;
       --accent: #ff86c8;
       --accent-2: #8fd7ff;
+      --on: #34d399;
+      --off: rgba(255, 255, 255, 0.18);
       --stroke: rgba(255, 255, 255, 0.13);
       --card: rgba(255, 255, 255, 0.055);
     }
@@ -33,14 +35,14 @@
       flex-direction: column;
       height: 100%;
       padding: 14px 18px 14px;
-      gap: 12px;
+      gap: 10px;
     }
     .titlebar {
       display: flex;
       align-items: center;
       gap: 10px;
       -webkit-app-region: drag;
-      padding-bottom: 10px;
+      padding-bottom: 8px;
       border-bottom: 1px solid rgba(255, 255, 255, 0.09);
     }
     .avatar {
@@ -52,16 +54,8 @@
       box-shadow: 0 0 12px rgba(255, 134, 200, 0.45);
       flex: none;
     }
-    .avatar img {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      display: block;
-    }
-    .title-text {
-      flex: 1;
-      min-width: 0;
-    }
+    .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .title-text { flex: 1; min-width: 0; }
     .title-main {
       font-size: 14px;
       font-weight: 700;
@@ -70,10 +64,7 @@
       background-clip: text;
       color: transparent;
     }
-    .title-sub {
-      font-size: 11px;
-      color: var(--dim);
-    }
+    .title-sub { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .close-btn {
       -webkit-app-region: no-drag;
       border: 1px solid var(--stroke);
@@ -86,10 +77,7 @@
       font-size: 13px;
       transition: background 0.15s, color 0.15s;
     }
-    .close-btn:hover {
-      background: rgba(255, 118, 136, 0.25);
-      color: #fff;
-    }
+    .close-btn:hover { background: rgba(255, 118, 136, 0.25); color: #fff; }
     .banner {
       display: none;
       padding: 8px 12px;
@@ -100,17 +88,51 @@
       font-size: 12px;
     }
     .banner.show { display: block; }
+
+    /* 顶部 4 Tab 导航 */
+    .nav-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      padding: 4px;
+      border-radius: 12px;
+      background: rgba(10, 8, 18, 0.45);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .nav-tab {
+      border: 0;
+      background: transparent;
+      color: var(--dim);
+      padding: 7px 6px;
+      border-radius: 9px;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .nav-tab:hover { color: #fff; background: rgba(255, 255, 255, 0.06); }
+    .nav-tab.active {
+      background: linear-gradient(135deg, rgba(255, 134, 200, 0.28), rgba(154, 123, 255, 0.28));
+      color: #fff;
+      box-shadow: inset 0 0 0 1px rgba(255, 134, 200, 0.45);
+    }
+
     .body {
       flex: 1;
       min-height: 0;
       overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
       padding-right: 2px;
       scrollbar-width: thin;
       scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
     }
+    .tab-pane {
+      display: none;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .tab-pane.active { display: flex; }
+
     .card {
       background: var(--card);
       border: 1px solid var(--stroke);
@@ -127,10 +149,17 @@
       gap: 8px;
     }
     .card-title {
-      font-size: 12px;
+      font-size: 12.5px;
       font-weight: 700;
-      letter-spacing: 0.4px;
+      letter-spacing: 0.3px;
       color: #d7deff;
+    }
+    .sub-head {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #b9c5ec;
+      padding-top: 6px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
     }
     .presets {
       display: flex;
@@ -138,44 +167,26 @@
       gap: 6px;
     }
     .preset {
-      padding: 3px 9px;
+      padding: 4px 10px;
       border-radius: 999px;
       border: 1px solid rgba(255, 255, 255, 0.14);
       background: rgba(255, 255, 255, 0.05);
       color: #cfd7f6;
       font: inherit;
-      font-size: 11px;
+      font-size: 11.5px;
       cursor: pointer;
       transition: all 0.15s;
     }
     .preset:hover, .preset.active {
-      background: rgba(255, 134, 200, 0.2);
-      border-color: rgba(255, 134, 200, 0.55);
+      background: rgba(255, 134, 200, 0.22);
+      border-color: rgba(255, 134, 200, 0.58);
       color: #fff;
     }
-    .field {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-    .row-2 {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px;
-    }
-    label {
-      font-size: 11px;
-      color: var(--dim);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    .input-wrap {
-      display: flex;
-      gap: 6px;
-      align-items: center;
-    }
-    input[type="text"], input[type="password"], textarea {
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    label { font-size: 11px; color: var(--dim); display: flex; align-items: center; justify-content: space-between; }
+    .input-wrap { display: flex; gap: 6px; align-items: center; }
+    input[type="text"], input[type="password"], input[type="number"], textarea, select.device-select {
       width: 100%;
       padding: 7px 10px;
       border-radius: 10px;
@@ -188,19 +199,109 @@
       user-select: text;
       transition: border-color 0.15s, box-shadow 0.15s;
     }
-    input:focus, textarea:focus {
+    select.device-select { color-scheme: dark; cursor: pointer; }
+    input:focus, textarea:focus, select.device-select:focus {
       border-color: rgba(255, 134, 200, 0.58);
       box-shadow: 0 0 0 3px rgba(255, 134, 200, 0.12);
     }
-    textarea {
-      resize: vertical;
-      min-height: 54px;
-      max-height: 96px;
-      line-height: 1.45;
+    textarea { resize: vertical; min-height: 54px; max-height: 96px; line-height: 1.45; }
+
+    /* 绿/灰现代滑动开关（Toggle Switch） */
+    .switch-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px 14px;
     }
+    .switch-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      background: rgba(10, 8, 18, 0.34);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      cursor: pointer;
+      color: var(--ink);
+      font-size: 12px;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .switch-item:hover {
+      background: rgba(255, 255, 255, 0.06);
+      border-color: rgba(255, 255, 255, 0.13);
+    }
+    .switch-item span { flex: 1; min-width: 0; }
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 38px;
+      height: 21px;
+      flex: none;
+    }
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+      position: absolute;
+    }
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: var(--off);
+      border-radius: 999px;
+      transition: background 0.18s ease, box-shadow 0.18s ease;
+    }
+    .slider::before {
+      content: '';
+      position: absolute;
+      width: 15px;
+      height: 15px;
+      left: 3px;
+      top: 3px;
+      border-radius: 50%;
+      background: #e5e9f5;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+      transition: transform 0.18s ease, background 0.18s ease;
+    }
+    .switch input:checked + .slider {
+      background: var(--on);
+      box-shadow: 0 0 10px rgba(52, 211, 153, 0.38);
+    }
+    .switch input:checked + .slider::before {
+      transform: translateX(17px);
+      background: #fff;
+    }
+    .switch input:disabled + .slider { opacity: 0.4; cursor: not-allowed; }
+
+    .prompt-collapse {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      border: 1px dashed rgba(255, 255, 255, 0.16);
+      background: rgba(10, 8, 18, 0.35);
+    }
+    .prompt-toggle {
+      flex: 1;
+      text-align: left;
+      background: none;
+      border: 0;
+      padding: 0;
+      color: #d7deff;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .prompt-toggle:hover { color: #fff; }
+    .prompt-editor { display: none; flex-direction: column; gap: 6px; }
+    .prompt-editor.open { display: flex; }
+    #roleplay-prompt { min-height: 165px; max-height: 320px; line-height: 1.55; }
+
     .mini-btn {
       flex: none;
-      padding: 6px 10px;
+      padding: 5px 10px;
       border-radius: 10px;
       border: 1px solid rgba(255, 255, 255, 0.14);
       background: rgba(255, 255, 255, 0.07);
@@ -216,48 +317,21 @@
       border-color: rgba(143, 215, 255, 0.5);
       color: #fff;
     }
-    .mini-btn:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
-    .toggle-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 12px;
-      color: var(--ink);
-      cursor: pointer;
-    }
-    .toggle-label input {
-      accent-color: #ff86c8;
-      width: 14px;
-      height: 14px;
-      cursor: pointer;
-    }
-    .hint {
-      font-size: 11px;
-      color: var(--dim);
-      line-height: 1.45;
-    }
-    .status-line {
-      min-height: 18px;
-      font-size: 11.5px;
-      color: var(--dim);
-    }
+    .mini-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .hint { font-size: 11px; color: var(--dim); line-height: 1.45; }
+    .status-line { min-height: 16px; font-size: 11.5px; color: var(--dim); }
     .status-line.ok { color: #7ef2ba; }
     .status-line.err { color: #ff9ba9; }
+
     .footer {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding-top: 10px;
+      padding-top: 9px;
       border-top: 1px solid rgba(255, 255, 255, 0.09);
     }
-    .actions {
-      display: flex;
-      gap: 8px;
-    }
+    .actions { display: flex; gap: 8px; }
     .btn-primary {
       padding: 8px 18px;
       border: 0;
@@ -271,14 +345,8 @@
       box-shadow: 0 6px 16px rgba(255, 134, 200, 0.28);
       transition: transform 0.12s, box-shadow 0.15s, opacity 0.15s;
     }
-    .btn-primary:hover:not(:disabled) {
-      transform: translateY(-1px);
-      box-shadow: 0 8px 20px rgba(255, 134, 200, 0.42);
-    }
-    .btn-primary:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
+    .btn-primary:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 8px 20px rgba(255, 134, 200, 0.42); }
+    .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-ghost {
       padding: 8px 14px;
       border-radius: 12px;
@@ -289,10 +357,51 @@
       font-size: 12.5px;
       cursor: pointer;
     }
-    .btn-ghost:hover {
-      background: rgba(255, 255, 255, 0.12);
-      color: #fff;
+    .btn-ghost:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+
+    .scale-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .scale-field { display: grid; grid-template-columns: 1fr auto; gap: 5px; }
+    .scale-field input { grid-column: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+    .scale-field.active { color: #ffb7dc; }
+    .scale-field.active::after { content: '当前'; grid-row: 1; grid-column: 2; font-size: 10px; }
+    .scale-field.active input { border-color: #ff86c888; }
+    .scale-field input:invalid { border-color: #ff7893; }
+    .scale-field span { grid-row: 1; grid-column: 1; }
+    .scale-field b { grid-row: 2; grid-column: 2; font-weight: 500; }
+
+    #voice-panel { flex: none; }
+    .voice-groups { display: flex; gap: 5px; flex-wrap: wrap; }
+    .voice-groups button[aria-pressed="true"] { color: #ffe2f4; border-color: #ed93c6; background: #ef85c529; }
+    .voice-row {
+      display: grid;
+      grid-template-columns: 16px minmax(0, 1fr) 72px auto auto;
+      gap: 6px;
+      align-items: center;
+      padding: 8px 0;
+      border-top: 1px solid var(--stroke);
+      line-height: 1.6;
+      font-size: 12px;
     }
+    .voice-row input[type="text"] { min-width: 0; padding: 7px; font-size: 12px; }
+    .voice-row input[type="checkbox"] { accent-color: #34d399; margin: 0; }
+    .voice-row:has(input:not(:checked)[type="checkbox"]) input[type="text"] { opacity: .55; }
+    .voice-row .remove { padding: 6px 8px; color: #ffacbe; }
+    .voice-row .scene { grid-column: 2 / 4; width: max-content; font-size: 11px; }
+    .voice-row .scene + input { grid-column: 1; }
+    #voice-rows:empty::before { content: "这组还没有台词，添加一句试试。"; color: var(--dim); }
+    .voice-row select {
+      color-scheme: dark;
+      background: #29283d;
+      border: 1px solid var(--stroke);
+      color: #f5ebff;
+      border-radius: 8px;
+      padding: 5px;
+      font: inherit;
+    }
+    #voice-info, #voice-result { font-size: 11.5px; line-height: 1.6; color: var(--dim); }
+    #voice-result { color: #95e5d0; }
+    #voice-result:empty { display: none; }
+    #voice-result.error { color: #ff9ba9; }
   </style>
 </head>
 <body>
@@ -300,8 +409,8 @@
     <div class="titlebar">
       <div class="avatar"><img src="assets/model/_icon.png" alt="Siren" /></div>
       <div class="title-text">
-        <div class="title-main">SirenPet 快速设置</div>
-        <div class="title-sub" id="config-path-hint">保存后立即热生效，无需重启</div>
+        <div class="title-main">SirenPet 设置中心</div>
+        <div class="title-sub" id="config-path-hint">所有开关保存后立即热生效（仅切换 CPU/GPU 需重启）</div>
       </div>
       <button class="close-btn" id="btn-close" type="button" title="关闭">✕</button>
     </div>
@@ -310,80 +419,451 @@
       🫧 欢迎来到赛莲的泡泡花园！填入你自己的大模型 API Key（或切到本地 Ollama），点击下方「保存并立即生效」就能直接开聊啦~
     </div>
 
+    <nav class="nav-tabs" id="nav-tabs" role="tablist">
+      <button class="nav-tab active" type="button" data-tab="chat">对话与人设</button>
+      <button class="nav-tab" type="button" data-tab="voice">语音与设备</button>
+      <button class="nav-tab" type="button" data-tab="interact">互动与外观</button>
+      <button class="nav-tab" type="button" data-tab="dialogue">自定义台词</button>
+    </nav>
+
     <div class="body">
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title">1. 大模型对话接口（OpenAI 兼容）</span>
-          <button class="mini-btn" id="btn-test-api" type="button">测试连通</button>
-        </div>
+      <!-- Tab 1: 对话与人设 -->
+      <div class="tab-pane active" data-pane="chat">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">大模型对话接口（OpenAI 兼容）</span>
+            <button class="mini-btn" id="btn-test-api" type="button">测试连通</button>
+          </div>
 
-        <div class="presets" id="api-presets">
-          <button class="preset" type="button" data-url="https://api.deepseek.com" data-model="deepseek-chat">DeepSeek</button>
-          <button class="preset" type="button" data-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4-flash">智谱 GLM</button>
-          <button class="preset" type="button" data-url="https://api.siliconflow.cn/v1" data-model="Qwen/Qwen2.5-7B-Instruct">硅基流动</button>
-          <button class="preset" type="button" data-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI</button>
-          <button class="preset" type="button" data-url="http://127.0.0.1:11434/v1" data-model="qwen2.5:7b">本地 Ollama</button>
-        </div>
+          <div class="presets" id="api-presets">
+            <button class="preset" type="button" data-url="https://api.deepseek.com" data-model="deepseek-chat">DeepSeek</button>
+            <button class="preset" type="button" data-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4-flash">智谱 GLM</button>
+            <button class="preset" type="button" data-url="https://api.siliconflow.cn/v1" data-model="Qwen/Qwen2.5-7B-Instruct">硅基流动</button>
+            <button class="preset" type="button" data-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI</button>
+            <button class="preset" type="button" data-url="http://127.0.0.1:11434/v1" data-model="qwen2.5:7b">本地 Ollama</button>
+          </div>
 
-        <div class="row-2">
+          <div class="row-2">
+            <div class="field">
+              <label for="api-base-url">Base URL</label>
+              <input id="api-base-url" type="text" placeholder="https://api.deepseek.com" />
+            </div>
+            <div class="field">
+              <label for="api-model">模型名称 (Model)</label>
+              <input id="api-model" type="text" placeholder="deepseek-chat" />
+            </div>
+          </div>
+
           <div class="field">
-            <label for="api-base-url">Base URL</label>
-            <input id="api-base-url" type="text" placeholder="https://api.deepseek.com" />
+            <label for="api-key">API Key（本地 Ollama 可留空）</label>
+            <div class="input-wrap">
+              <input id="api-key" type="password" placeholder="sk-..." />
+              <button class="mini-btn" id="btn-toggle-key" type="button">显示</button>
+            </div>
+          </div>
+
+          <div class="status-line" id="api-test-status"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">角色人设与语言风格</span>
+            <button class="mini-btn" id="btn-reset-prompt" type="button">恢复默认赛莲人设</button>
+          </div>
+
+          <div class="row-2">
+            <div class="field">
+              <label for="roleplay-name">角色名称</label>
+              <input id="roleplay-name" type="text" placeholder="赛莲" />
+            </div>
+            <div class="field">
+              <label for="user-name">对你的称呼</label>
+              <input id="user-name" type="text" placeholder="王子殿下" />
+            </div>
+          </div>
+
+          <div class="prompt-collapse">
+            <button class="prompt-toggle" id="btn-toggle-prompt" type="button">▶ 展开编辑人设背景提示词（0 字）</button>
+          </div>
+
+          <div class="prompt-editor" id="roleplay-prompt-editor">
+            <textarea id="roleplay-prompt" placeholder="在这里输入角色性格、背景记忆与对话规则…"></textarea>
+            <div class="hint">修改后保存即刻热生效。建议保留「纯自然口语、不带动作描写/emoji」的规则，避免语音朗读异常。</div>
+          </div>
+
+          <div class="field">
+            <label>语言风格（长短句与表达偏好）</label>
+            <div class="presets" id="speech-style-presets">
+              <button class="preset" type="button" data-style="default">1. 跟随人设</button>
+              <button class="preset" type="button" data-style="short">2. 精简短句</button>
+              <button class="preset" type="button" data-style="balanced">3. 自然日常</button>
+              <button class="preset" type="button" data-style="detailed">4. 温柔详聊</button>
+              <button class="preset" type="button" data-style="classical">5. 文言简短</button>
+            </div>
+            <div class="hint" id="speech-style-desc">完全遵循人设原文中的字数与语气设定。</div>
+          </div>
+
+          <div class="field">
+            <label for="speech-style-custom">补充语言风格（可选，不影响原人设）</label>
+            <input id="speech-style-custom" type="text" placeholder="例如：多带一点撒娇语气、少用反问句" />
+          </div>
+        </section>
+      </div>
+
+      <!-- Tab 2: 语音与设备 -->
+      <div class="tab-pane" data-pane="voice">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">语音推理模式（切换后自动重启）</span>
+            <span class="hint" id="tts-mode-badge">当前：CPU 模式</span>
+          </div>
+          <div class="presets" id="tts-mode-actions">
+            <button class="preset" type="button" id="btn-tts-cpu">CPU 模式（通用离线）</button>
+            <button class="preset" type="button" id="btn-tts-gpu">GPU 模式（NVIDIA 原生加速检测…）</button>
+          </div>
+          <div class="hint">CPU 模式 0 显存占用，适合所有电脑；点击 GPU 模式会先检测显卡、驱动、运行时与权重，通过后才切换。</div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">语音输入与离线唤醒</span>
+            <button class="mini-btn" id="btn-bind-hotkey" type="button">设置说话热键：右 Ctrl</button>
+          </div>
+
+          <div class="presets" id="voice-input-modes">
+            <button class="preset" type="button" data-mode="kws">唤醒词持续监听（KWS）</button>
+            <button class="preset" type="button" data-mode="vad">免唤醒自由对话（VAD）</button>
+            <button class="preset" type="button" data-mode="ptt">按住热键说话（纯 ASR）</button>
+            <button class="preset" type="button" data-mode="off">关闭语音输入</button>
+          </div>
+          <div class="hint" id="voice-input-desc">持续监听唤醒词，喊出唤醒词后进入对话。</div>
+
+          <div class="card-head">
+            <span class="hint">唤醒词仅在「唤醒词持续监听」模式下生效，修改后约 2 秒热重载。</span>
+            <button id="open-dialogue" type="button" class="mini-btn">编辑唤醒与告别台词 →</button>
+          </div>
+
+          <div class="field">
+            <label for="kws-keywords"><span>唤醒词列表（每行一个）</span></label>
+            <textarea id="kws-keywords" placeholder="赛莲赛莲&#10;Hey Siren"></textarea>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">音频与麦克风设备</span>
+            <button class="mini-btn" id="btn-refresh-audio" type="button">刷新设备</button>
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label for="audio-output-device">播放设备（扬声器 / 耳机）</label>
+              <select class="device-select" id="audio-output-device">
+                <option value="">跟随系统默认</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="audio-input-device">麦克风设备（语音输入用）</label>
+              <select class="device-select" id="audio-input-device">
+                <option value="">跟随系统默认</option>
+              </select>
+            </div>
+          </div>
+          <div class="hint" id="audio-device-status">播放设备保存后立即热生效；麦克风切换后自动重启语音助手。</div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">情绪音色与声纹验证</span>
+          </div>
+          <div class="switch-grid">
+            <label class="switch-item">
+              <span>情绪音色切换</span>
+              <span class="switch"><input type="checkbox" id="flag-emotion-enabled" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>声纹不匹配时回复</span>
+              <span class="switch"><input type="checkbox" id="flag-vp-reply" /><span class="slider"></span></span>
+            </label>
           </div>
           <div class="field">
-            <label for="api-model">模型名称 (Model)</label>
-            <input id="api-model" type="text" placeholder="deepseek-chat" />
+            <label>声纹验证模式</label>
+            <div class="presets" id="vp-mode-presets">
+              <button class="preset" type="button" data-vp="off">完全关闭（全部放行）</button>
+              <button class="preset" type="button" data-vp="wake">只在唤醒阶段</button>
+              <button class="preset" type="button" data-vp="all">每句都校验</button>
+            </div>
           </div>
-        </div>
+        </section>
+      </div>
 
-        <div class="field">
-          <label for="api-key">API Key（本地 Ollama 可留空）</label>
-          <div class="input-wrap">
-            <input id="api-key" type="password" placeholder="sk-..." />
-            <button class="mini-btn" id="btn-toggle-key" type="button">显示</button>
+      <!-- Tab 3: 互动与外观 -->
+      <div class="tab-pane" data-pane="interact">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">视角缩放与界面开关</span>
+            <button class="mini-btn" id="scale-reset" type="button">全部恢复 100%</button>
           </div>
-        </div>
-
-        <div class="status-line" id="api-test-status"></div>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <span class="card-title">2. 称呼与离线语音唤醒（KWS）</span>
-          <label class="toggle-label">
-            <input id="kws-enabled" type="checkbox" />
-            <span>启用离线唤醒</span>
-          </label>
-        </div>
-
-        <div class="row-2">
+          <div class="scale-grid">
+            <label class="scale-field"><span>全身</span><input id="scale-full" type="number" min="50" max="300" step="1" required /><b>%</b></label>
+            <label class="scale-field"><span>半身</span><input id="scale-head" type="number" min="50" max="300" step="1" required /><b>%</b></label>
+            <label class="scale-field"><span>Q 版</span><input id="scale-q" type="number" min="50" max="300" step="1" required /><b>%</b></label>
+          </div>
+          <div class="switch-grid">
+            <label class="switch-item">
+              <span>允许滚轮缩放</span>
+              <span class="switch"><input type="checkbox" id="flag-ui-wheel" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>语音对话自动弹聊天框</span>
+              <span class="switch"><input type="checkbox" id="flag-ui-autochat" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>显示情绪徽标</span>
+              <span class="switch"><input type="checkbox" id="flag-ui-badge" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>隐藏聊天框时显示回话气泡</span>
+              <span class="switch"><input type="checkbox" id="flag-ui-replybubble" /><span class="slider"></span></span>
+            </label>
+          </div>
           <div class="field">
-            <label for="user-name">对你的称呼</label>
-            <input id="user-name" type="text" placeholder="王子殿下" />
+            <label>气泡与对话字体</label>
+            <div class="presets" id="ui-font-presets">
+              <button class="preset" type="button" data-val="default">默认</button>
+              <button class="preset" type="button" data-val="playful">俏皮</button>
+              <button class="preset" type="button" data-val="cute">可爱</button>
+            </div>
           </div>
           <div class="field">
-            <label for="kws-wake-reply">唤醒问候语</label>
-            <input id="kws-wake-reply" type="text" placeholder="在的，王子殿下！" />
+            <label>渲染帧率上限（直播/游戏时推荐 15 或 30 fps 省 CPU）</label>
+            <div class="presets" id="ui-fps-presets">
+              <button class="preset" type="button" data-val="15">15（省电）</button>
+              <button class="preset" type="button" data-val="30">30</button>
+              <button class="preset" type="button" data-val="60">60（默认）</button>
+              <button class="preset" type="button" data-val="120">120</button>
+              <button class="preset" type="button" data-val="144">144</button>
+              <button class="preset" type="button" data-val="0">不受限</button>
+            </div>
           </div>
-        </div>
+        </section>
 
-        <div class="field">
-          <label for="kws-keywords">
-            <span>唤醒词列表（每行一个，支持中文 / 英文 / 混排）</span>
-          </label>
-          <textarea id="kws-keywords" placeholder="赛莲赛莲&#10;Hey Siren"></textarea>
-          <div class="hint">修改后约 2 秒自动转换音素并热重载（如「赛莲赛莲」「Hey Siren」「你好 Siren」）。</div>
-        </div>
+        <section class="card">
+          <div class="card-head"><span class="card-title">点击互动（戳脸 / 胸前）</span></div>
+          <div class="switch-grid">
+            <label class="switch-item">
+              <span>戳脸互动</span>
+              <span class="switch"><input type="checkbox" id="flag-ui-face" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>胸前服饰互动</span>
+              <span class="switch"><input type="checkbox" id="flag-ui-collar" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>显示文字气泡</span>
+              <span class="switch"><input type="checkbox" id="flag-ui-clickbubble" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>播放互动语音</span>
+              <span class="switch"><input type="checkbox" id="flag-ui-clickvoice" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>显示互动区域（调试）</span>
+              <span class="switch"><input type="checkbox" id="flag-ui-zones" /><span class="slider"></span></span>
+            </label>
+          </div>
+        </section>
 
-        <div class="field">
-          <label for="kws-exit-reply">告别应答语</label>
-          <input id="kws-exit-reply" type="text" placeholder="王子殿下再见，赛莲会想你的！" />
-        </div>
-      </section>
+        <section class="card">
+          <div class="card-head"><span class="card-title">摸头互动</span></div>
+          <div class="switch-grid">
+            <label class="switch-item">
+              <span>开启摸头互动</span>
+              <span class="switch"><input type="checkbox" id="flag-pet-enabled" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>显示爱心特效</span>
+              <span class="switch"><input type="checkbox" id="flag-pet-hearts" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>显示摸头气泡</span>
+              <span class="switch"><input type="checkbox" id="flag-pet-bubble" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>播放摸头语音</span>
+              <span class="switch"><input type="checkbox" id="flag-pet-voice" /><span class="slider"></span></span>
+            </label>
+          </div>
+          <div class="field">
+            <label>摸头灵敏度</label>
+            <div class="presets" id="pet-sens-presets">
+              <button class="preset" type="button" data-val="low">低</button>
+              <button class="preset" type="button" data-val="normal">正常</button>
+              <button class="preset" type="button" data-val="high">高</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><span class="card-title">Q 版互动（自由活动 / 随机动作 / 眩晕）</span></div>
+          <div class="switch-grid">
+            <label class="switch-item">
+              <span>切换到 Q 版时旋转登场</span>
+              <span class="switch"><input type="checkbox" id="flag-q-spinenter" /><span class="slider"></span></span>
+            </label>
+          </div>
+
+          <div class="sub-head">自由活动</div>
+          <div class="switch-grid">
+            <label class="switch-item">
+              <span>开启自由活动</span>
+              <span class="switch"><input type="checkbox" id="flag-q-roam-enabled" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>左右散步</span>
+              <span class="switch"><input type="checkbox" id="flag-q-roam-walk" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>允许跑步</span>
+              <span class="switch"><input type="checkbox" id="flag-q-roam-run" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>自动转向</span>
+              <span class="switch"><input type="checkbox" id="flag-q-roam-turn" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>鼠标悬停时暂停</span>
+              <span class="switch"><input type="checkbox" id="flag-q-roam-hover" /><span class="slider"></span></span>
+            </label>
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label>活动范围</label>
+              <div class="presets" id="q-roam-area-presets">
+                <button class="preset" type="button" data-val="screen">当前屏幕</button>
+                <button class="preset" type="button" data-val="near">原点左右 300px</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>活跃程度</label>
+              <div class="presets" id="q-roam-act-presets">
+                <button class="preset" type="button" data-val="quiet">安静</button>
+                <button class="preset" type="button" data-val="normal">正常</button>
+                <button class="preset" type="button" data-val="active">活泼</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="sub-head">随机动作</div>
+          <div class="switch-grid">
+            <label class="switch-item">
+              <span>开启随机动作</span>
+              <span class="switch"><input type="checkbox" id="flag-q-rand-enabled" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>原地踏步</span>
+              <span class="switch"><input type="checkbox" id="flag-q-rand-march" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>无声对话动作</span>
+              <span class="switch"><input type="checkbox" id="flag-q-rand-talk" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>左右张望</span>
+              <span class="switch"><input type="checkbox" id="flag-q-rand-look" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>原地转圈</span>
+              <span class="switch"><input type="checkbox" id="flag-q-rand-spin" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>战斗动作</span>
+              <span class="switch"><input type="checkbox" id="flag-q-rand-combat" /><span class="slider"></span></span>
+            </label>
+          </div>
+
+          <div class="sub-head">眩晕系统</div>
+          <div class="switch-grid">
+            <label class="switch-item">
+              <span>开启眩晕系统</span>
+              <span class="switch"><input type="checkbox" id="flag-q-dizzy-enabled" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>左键晃动眩晕</span>
+              <span class="switch"><input type="checkbox" id="flag-q-dizzy-shake" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>中键旋转眩晕</span>
+              <span class="switch"><input type="checkbox" id="flag-q-dizzy-rotate" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>严重眩晕时倒地</span>
+              <span class="switch"><input type="checkbox" id="flag-q-dizzy-faint" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>显示眩晕图标</span>
+              <span class="switch"><input type="checkbox" id="flag-q-dizzy-icon" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>弹出眩晕气泡</span>
+              <span class="switch"><input type="checkbox" id="flag-q-dizzy-bubble" /><span class="slider"></span></span>
+            </label>
+            <label class="switch-item">
+              <span>播放眩晕语音</span>
+              <span class="switch"><input type="checkbox" id="flag-q-dizzy-voice" /><span class="slider"></span></span>
+            </label>
+          </div>
+          <div class="field">
+            <label>眩晕灵敏度</label>
+            <div class="presets" id="q-dizzy-sens-presets">
+              <button class="preset" type="button" data-val="low">低</button>
+              <button class="preset" type="button" data-val="normal">正常</button>
+              <button class="preset" type="button" data-val="high">高</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" id="about-streamer-links">
+          <div class="card-head">
+            <span class="card-title">关于与鸣谢</span>
+          </div>
+          <div class="hint" style="line-height: 1.75; color: var(--text);">
+            <div><strong>作者：</strong></div>
+          </div>
+          <div class="presets">
+            <button class="preset" type="button" data-external-url="https://www.douyin.com/user/MS4wLjABAAAA4243tNuLLDr8sFQVHuHFRhs46NVwYyzLnkWGgwgbL9w">全岛饭盒 ↗</button>
+          </div>
+          <div class="hint" style="line-height: 1.75; color: var(--text); margin-top: 4px;">
+            <div><strong>特别鸣谢 &amp; 喜爱主播推荐（点击直达抖音主页）：</strong></div>
+          </div>
+          <div class="presets">
+            <button class="preset" type="button" data-external-url="https://v.douyin.com/zWbygadww7s/">doro芽儿🌱 ↗</button>
+            <button class="preset" type="button" data-external-url="https://v.douyin.com/t2CfPyDEypA/">UU酱 ↗</button>
+            <button class="preset" type="button" data-external-url="https://v.douyin.com/DohNiPOAM3w/">雪飘岩流 ↗</button>
+          </div>
+        </section>
+      </div>
+
+      <!-- Tab 4: 自定义台词 -->
+      <div class="tab-pane" data-pane="dialogue">
+        <section class="card" id="voice-panel">
+          <div class="card-head">
+            <span class="card-title">自定义台词与语音</span>
+            <button class="mini-btn" id="voice-generate" type="button" disabled>补齐本组语音</button>
+          </div>
+          <div id="voice-info">勾选的台词会随机播放。试听会缓存 WAV，保存后自动补齐已启用的语音。</div>
+          <div class="voice-groups" id="voice-groups" aria-label="台词分组"></div>
+          <div id="voice-rows"></div>
+          <div class="card-head">
+            <button type="button" class="mini-btn" id="voice-add">＋ 添加台词</button>
+            <button type="button" class="mini-btn" id="voice-reset">恢复本组默认</button>
+          </div>
+          <div id="voice-result" role="status"></div>
+        </section>
+      </div>
     </div>
 
     <div class="footer">
-      <button class="mini-btn" id="btn-open-config" type="button">打开 config.json 所在目录</button>
+      <button class="mini-btn" id="btn-open-config" type="button">打开 config.json 目录</button>
       <div class="actions">
         <button class="btn-ghost" id="btn-cancel" type="button">取消</button>
         <button class="btn-primary" id="btn-save" type="button">保存并立即生效</button>

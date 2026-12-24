@@ -13,6 +13,7 @@ from typing import Any, AsyncIterator
 
 import numpy as np
 
+from hardware_probe import recommended_cpu_intra_threads
 from providers.base import BaseTTSProvider, TTSRequest, make_wav_header
 from voice_registry import VoicePack
 
@@ -136,6 +137,64 @@ def _apply_genie_patches() -> None:
             raise
 
     GENIE.tts = _safe_genie_tts
+
+    # 补丁 3：ONNX SessionOptions 线程收敛 + Hybrid DML/CPU 路由
+    # 实测在 Windows DirectML 上，并行重算子（first_dec / VITS）DML 比 CPU 快 6~11 倍，
+    # 而高频串行自回归（t2s_stage_decoder）CPU intra=4 比 DML 快 2.25 倍；混合路由可将长句总耗时砍半。
+    import onnxruntime as ort
+    import genie_tts.ModelManager as mm_mod
+
+    orig_load_fp16 = mm_mod.load_session_with_fp16_conversion
+    orig_ort_session = mm_mod.InferenceSession
+
+    def _make_cpu_session_options() -> ort.SessionOptions:
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = recommended_cpu_intra_threads()
+        opts.inter_op_num_threads = 1
+        opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        return opts
+
+    def _hybrid_enabled() -> bool:
+        return os.environ.get("GENIE_HYBRID_DML", "1").strip().lower() not in ("0", "false", "no", "off")
+
+    def _patched_load_fp16(onnx_path, fp16_bin_path, providers, sess_options=None):
+        name_lower = os.path.basename(str(onnx_path)).lower()
+        target_providers = list(providers) if providers else ["CPUExecutionProvider"]
+        opts = sess_options
+        if (
+            _hybrid_enabled()
+            and "t2s_stage_decoder" in name_lower
+            and target_providers
+            and target_providers[0] == "DmlExecutionProvider"
+        ):
+            target_providers = ["CPUExecutionProvider"]
+            if opts is None:
+                opts = _make_cpu_session_options()
+            else:
+                if opts.intra_op_num_threads <= 0:
+                    opts.intra_op_num_threads = recommended_cpu_intra_threads()
+                opts.inter_op_num_threads = 1
+            print(
+                f"[genie_onnx] Hybrid 路由: {os.path.basename(str(onnx_path))} -> CPU "
+                f"(intra={opts.intra_op_num_threads}, inter=1)"
+            )
+        elif target_providers == ["CPUExecutionProvider"]:
+            if opts is None:
+                opts = _make_cpu_session_options()
+            elif opts.intra_op_num_threads <= 0:
+                opts.intra_op_num_threads = recommended_cpu_intra_threads()
+                opts.inter_op_num_threads = 1
+        return orig_load_fp16(onnx_path, fp16_bin_path, target_providers, sess_options=opts)
+
+    def _patched_ort_session(path_or_bytes, *args, **kwargs):
+        providers = kwargs.get("providers")
+        if providers == ["CPUExecutionProvider"] and kwargs.get("sess_options") is None:
+            kwargs["sess_options"] = _make_cpu_session_options()
+        return orig_ort_session(path_or_bytes, *args, **kwargs)
+
+    mm_mod.load_session_with_fp16_conversion = _patched_load_fp16
+    mm_mod.InferenceSession = _patched_ort_session
 
 
 class GenieOnnxProvider(BaseTTSProvider):
@@ -389,6 +448,13 @@ class GenieOnnxProvider(BaseTTSProvider):
             except Exception:
                 pass
 
+    def abort_current(self) -> None:
+        if self._genie is not None:
+            try:
+                self._genie.stop()
+            except Exception:
+                pass
+
     async def synthesize_stream(self, req: TTSRequest) -> AsyncIterator[bytes]:
         voice = req.voice or self.active_voice
         if voice is None:
@@ -467,6 +533,12 @@ class GenieOnnxProvider(BaseTTSProvider):
     def status_info(self) -> dict[str, Any]:
         info = super().status_info()
         info["providers"] = self._providers
+        info["hybrid_dml_cpu"] = (
+            bool(self._providers)
+            and self._providers[0] == "DmlExecutionProvider"
+            and os.environ.get("GENIE_HYBRID_DML", "1").strip().lower() not in ("0", "false", "no", "off")
+        )
+        info["cpu_intra_threads"] = recommended_cpu_intra_threads()
         info["loaded_character"] = self._loaded_character
         info["cached_ref_audios"] = len(self._ref_file_sigs)
         return info

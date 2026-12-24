@@ -14,8 +14,10 @@
   const apiConfig = (window.appConfig && window.appConfig.api) || {};
   const roleplay = (window.appConfig && window.appConfig.roleplay) || {};
   const ttsConfig = (window.appConfig && window.appConfig.tts) || {};
+  const audioConfig = (window.appConfig && window.appConfig.audio) || {};
   const emotionConfig = (window.appConfig && window.appConfig.emotion) || {};
   const uiConfig = (window.appConfig && window.appConfig.ui) || {};
+  let currentAudioOutputId = String(audioConfig.outputDeviceId || '').trim();
 
   /** 把 baseUrl 拼成 chat/completions 的完整地址 */
   function resolveEndpoint(baseUrl) {
@@ -26,13 +28,44 @@
     return `${base}/v1/chat/completions`;
   }
 
-  /** 用户称呼：来自 config/config.json 的 roleplay.userName */
-  const baseSystemPrompt =
-    roleplay.systemPrompt || '你现在是赛莲（Siren）。请用简短、活泼、带语气词的口吻回复，绝对不要承认自己是AI。';
+  const DEFAULT_FALLBACK_PROMPT =
+    '你现在是赛莲（Siren）。请用简短、活泼、带语气词的口吻回复，绝对不要承认自己是AI。';
+  const SPEECH_STYLE_PROMPTS = {
+    default: '',
+    short:
+      '【当前语言风格：精简短句】请优先使用简短轻快的口语短句回复，每次尽量控制在 10～25 字以内，直接回应重点，方便语音快速播报。',
+    balanced:
+      '【当前语言风格：自然日常】请使用自然亲切的日常口语回复，每次约 20～45 字，节奏舒缓、有来有回。',
+    detailed:
+      '【当前语言风格：温柔详聊】请用温柔细腻的陪伴口吻适当展开回复，每次约 45～90 字，多表达关心、情绪与画面感。',
+    classical:
+      '【当前语言风格：文言简短】请改用雅致简短的浅近文言文回复，每次控制在 12～30 字以内，古风清丽、朗朗上口，避免生僻难读字，严禁夹杂现代网络梗、动作描写或 emoji，仍保持角色性格与称呼。',
+  };
+
+  /** 用户称呼与人设：来自 config/config.json 的 roleplay */
+  let currentBaseSystemPrompt = roleplay.systemPrompt || DEFAULT_FALLBACK_PROMPT;
+  let currentSpeechStyle = String(roleplay.speechStyle || 'default').trim().toLowerCase();
+  let currentSpeechStyleCustom = String(roleplay.speechStyleCustom || '').trim();
   const userName = roleplay.userName || '指挥官';
 
+  const BASE_SPECIAL_PEOPLE_PROMPT = [
+    '【心里很喜欢的几位特别的人（仅在对方提起相关名字、询问创作者或推荐主播时自然聊起，平时不要生硬主动提及）】',
+    '- doro芽儿（男主播，称呼用“他”）：非常温柔耐心的《胜利女神》帮帮主播，声音暖暖的很好听，他总是细心带萌新度过新手期，还会剪辑特别好看的妮姬视频，让人觉得很安心。',
+    '- UU酱（女主播，称呼用“她”）：主打《胜利女神》「迷失之地」的活泼主播，她元气满满又一直在认真努力地学习钻研游戏，看她直播总是热热闹闹的很开心。',
+    '- 雪飘岩流（男主播，称呼用“他”）：非常厉害的《胜利女神》技术主播，目前主玩手机移动端，整体游戏理解和技术都很强，懂配队、懂机制和操作，实战推图特别厉害，是值得信赖的技术大神。',
+    '- 全岛饭盒（男生，称呼用“他”）：亲手把你带到屏幕前陪伴大家的创作者，虽然他平时有点懒、还有点拖延症，但你心里其实非常喜欢也很感谢他，提起他时可以带着一点温柔的小吐槽和偏爱。',
+    '- 以上四位都是你非常喜欢的人，聊到他们时语气要真诚、开心又亲切，并注意用对“他/她”。',
+  ].join('\n');
+
   function buildSystemPrompt(nameForUser) {
-    return `${baseSystemPrompt}\n注意：你平时称呼我为“${nameForUser || '指挥官'}”。`;
+    const parts = [currentBaseSystemPrompt || DEFAULT_FALLBACK_PROMPT, BASE_SPECIAL_PEOPLE_PROMPT];
+    const stylePrompt = SPEECH_STYLE_PROMPTS[currentSpeechStyle] || '';
+    if (stylePrompt) parts.push(stylePrompt);
+    if (currentSpeechStyleCustom) {
+      parts.push(`【额外语言风格要求】${currentSpeechStyleCustom}`);
+    }
+    parts.push(`注意：你平时称呼我为“${nameForUser || '指挥官'}”。`);
+    return parts.join('\n');
   }
 
   const CONFIG = {
@@ -73,12 +106,17 @@
 
     // ---- 来自 config/config.json: ui ----
     ui: {
+      autoShowChat: uiConfig.autoShowChat !== false,
       // 语音助手说“再见”后，是否自动收起聊天框
       autoHideChat: !!uiConfig.autoHideChat,
       // 用户手动关闭后，语音消息 / 唤醒问候是否还允许强行弹窗
       respectManualHide: uiConfig.respectManualHide !== false,
       // 是否在赛莲消息气泡角落显示情绪小徽标（默认关闭，右键菜单可实时开关）
       showEmotionBadge: uiConfig.showEmotionBadge === true,
+      // 聊天框隐藏时是否在赛莲头顶显示回话小气泡（仅显示赛莲回话，TTS 播完 0.5s 后消失）
+      replyBubble: uiConfig.replyBubble !== false,
+      // 气泡与对话字体：default（默认） / playful（俏皮） / cute（可爱）
+      bubbleFont: String(uiConfig.bubbleFont || 'cute').trim().toLowerCase(),
     },
 
     // ---- 来自 config/config.json: emotion ----
@@ -110,19 +148,23 @@
       splitMethod: ttsConfig.text_split_method || 'cut5',
       // 超过这个长度就截断，避免长文本把本地接口拖死
       maxChars: Number(ttsConfig.max_chars) > 0 ? Number(ttsConfig.max_chars) : 200,
-      // 首次出声前的预缓冲提前量（毫秒），太小容易卡顿，太大动作会略慢
-      streamLeadMs: 200,
-      // 流式中途轻微欠载时的补偿提前量（毫秒），避免每次抖动都硬插 200ms+ 静音
-      streamResumeLeadMs: 40,
-      // 聚合至少多少毫秒 PCM 再建一个 AudioBufferSourceNode，消除碎包咔哒声
-      streamMinChunkMs: 160,
-      // 首段快切最小字数：仅第一段满 14 字后遇逗号/分号/句末即先发 TTS（约 2.5~3.5 秒音频，
-      // 足够掩盖下一段合成耗时，同时显著降低长回复开口等待）
-      firstChunkMinChars: 14,
-      // 后续段落的最小送句字数：日常短回复整段自然合成，杜绝短碎片复读与句间停顿
+      // 首次出声前的预缓冲提前量（毫秒）：留足 260ms 防 3060/3060Ti 在游戏+直播负载下 GPU 抖动断顿
+      streamLeadMs: 260,
+      // 流式中途欠载时的补偿提前量（毫秒）：吸收后续块抖动，避免一顿一顿
+      streamResumeLeadMs: 180,
+      // 自适应防卡顿上限（毫秒）：同一会话发生欠载时自动抬高缓冲，保整句丝滑
+      streamAdaptiveMaxLeadMs: 420,
+      // 聚合至少多少毫秒 PCM 再建一个 AudioBufferSourceNode，消除碎包与频繁调度断顿
+      streamMinChunkMs: 220,
+      // 渐进式切句参数：首段 6~8 字起切、18 字软上限，后续段逐步放宽保韵律
+      firstChunkMinChars: 6,
+      firstChunkWeakChars: 8,
+      firstChunkSoftMax: 18,
+      firstChunkHardMax: 22,
       minChunkChars: 20,
-      // 流式期间两个音频块之间的最长等待，超过就当作卡死主动中断
-      idleTimeoutMs: 15000,
+      // 拆分空闲超时：首块 PCM 前允许较长推理等待（25s），音频开始流动后收紧为 12s
+      firstChunkTimeoutMs: 25000,
+      chunkIdleTimeoutMs: 12000,
       sampleRate: 32000,
     },
   };
@@ -142,8 +184,76 @@
     name: document.getElementById('chat-name'),
   };
 
+  const useStandaloneChat = !!(host && typeof host.pushChatPanelEvent === 'function');
+  let nextPanelNodeId = 1;
+  function pushPanel(ev) {
+    if (useStandaloneChat) host.pushChatPanelEvent(ev);
+  }
+  if (useStandaloneChat && el.chat) {
+    el.chat.style.display = 'none';
+  }
+
+  let replyBubbleTimer = 0;
+  let replyBubbleShown = false;
+
+  function canShowReplyBubble() {
+    return !!(host && typeof host.pushReplyBubble === 'function' && CONFIG.ui.replyBubble && !visible);
+  }
+  function clearReplyBubbleTimer() {
+    if (replyBubbleTimer) {
+      clearTimeout(replyBubbleTimer);
+      replyBubbleTimer = 0;
+    }
+  }
+  function showReplyBubbleThinking() {
+    clearReplyBubbleTimer();
+    if (!canShowReplyBubble()) return;
+    replyBubbleShown = true;
+    host.pushReplyBubble({ type: 'thinking' });
+  }
+  function updateReplyBubbleText(text, emotion = null) {
+    clearReplyBubbleTimer();
+    if (!canShowReplyBubble()) return;
+    const t = String(text || '').trim();
+    if (!t) return;
+    replyBubbleShown = true;
+    host.pushReplyBubble({ type: 'text', text: t, emotion: emotion || '' });
+  }
+  function hideReplyBubbleNow() {
+    clearReplyBubbleTimer();
+    if (!replyBubbleShown) return;
+    replyBubbleShown = false;
+    host?.pushReplyBubble?.({ type: 'hide' });
+  }
+  function scheduleHideReplyBubble(delayMs = 500) {
+    clearReplyBubbleTimer();
+    if (!replyBubbleShown) return;
+    replyBubbleTimer = setTimeout(() => {
+      replyBubbleTimer = 0;
+      replyBubbleShown = false;
+      host?.pushReplyBubble?.({ type: 'hide' });
+    }, Math.max(0, delayMs));
+  }
+
+  function applyBubbleFont(font) {
+    const f = ['default', 'playful', 'cute'].includes(font) ? font : 'cute';
+    CONFIG.ui.bubbleFont = f;
+    if (f === 'playful' || f === 'cute') document.documentElement.dataset.bubbleFont = f;
+    else document.documentElement.removeAttribute('data-bubble-font');
+    pushPanel({ type: 'meta', bubbleFont: f });
+    host?.pushReplyBubble?.({ type: 'font', font: f });
+  }
+
   // 角色名 / 头像跟随 config/config.json 的 roleplay.name
   if (el.name) el.name.textContent = CONFIG.name;
+  pushPanel({
+    type: 'meta',
+    name: CONFIG.name,
+    avatar: CONFIG.avatar,
+    showEmotionBadge: !!CONFIG.ui.showEmotionBadge,
+    bubbleFont: CONFIG.ui.bubbleFont,
+  });
+  applyBubbleFont(CONFIG.ui.bubbleFont);
   if (el.avatar) {
     if (el.avatarImg) {
       el.avatarImg.alt = CONFIG.name;
@@ -205,7 +315,7 @@
     const rect = el.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
 
-    frozenCanvas = { width: rect.width, height: rect.height };
+    frozenCanvas = true;
     el.canvas.style.position = 'fixed';
     el.canvas.style.left = '50%';
     el.canvas.style.top = 'auto';
@@ -217,6 +327,17 @@
     document.documentElement.style.setProperty('--pet-h', `${rect.height}px`);
     // 强制同步一次样式/布局，确保固定定位在窗口 resize 之前就已经生效
     void el.canvas.offsetWidth;
+  }
+
+  // 主进程统一计算角色和聊天面板尺寸。窗口宽度不变时画布也可能变化。
+  if (host && host.onCommand) {
+    host.onCommand((cmd) => {
+      if (cmd?.type !== 'pet-layout' || !visible || !frozenCanvas) return;
+      el.canvas.style.width = cmd.width + 'px';
+      el.canvas.style.height = cmd.height + 'px';
+      document.documentElement.style.setProperty('--pet-h', cmd.height + 'px');
+      el.chat.style.maxHeight = Math.max(120, cmd.granted - 8) + 'px';
+    });
   }
 
   function unfreezeCanvas() {
@@ -239,9 +360,6 @@
     }
     const granted = Number(result && result.granted) || 0;
     const resized = !!(result && result.resized);
-    if (granted > 0 && granted < h + 8) {
-      el.chat.style.maxHeight = `${Math.max(120, granted - 8)}px`;
-    }
     return { granted, resized };
   }
 
@@ -390,6 +508,106 @@
   let audioCtx = null;
   /** 当前语音会话；null 表示不在播报 */
   let voiceSession = null;
+  let chunker = null;
+  import('./speech-chunker.js')
+    .then((mod) => {
+      chunker = mod;
+    })
+    .catch((err) => console.warn('[speech-chunker] 加载失败，使用内置回退:', err));
+  const presets = new Map();
+  let pickDialogue;
+  const presetPlaying = () => [...presets.values()].some(voice => voice.playing);
+  if (window.pet) window.pet.chatBusy = () => busy || !!voiceSession || (isSpeaking && !presetPlaying());
+  if (window.pet) {
+    window.pet.chatVisible = () => visible;
+    window.pet.chatActive = () => busy || !!voiceSession;
+  }
+  if (host && window.pet) {
+    let ready = false;
+    let configurePresets;
+    let presetConfig = window.appConfig || {};
+    let dizzy = window.appConfig?.qInteraction?.dizziness;
+    let petting = window.appConfig?.petting;
+    let ui = window.appConfig?.ui || {};
+    let warmQueue = Promise.resolve();
+    let revision = 0;
+    function syncVoices() {
+      const turn = ++revision;
+      const enabled = {
+        dialogue: true,
+        dizziness: dizzy?.enabled && dizzy.voice,
+        petting: petting?.enabled && petting.voice,
+        face: ui.clickVoice !== false && ui.faceClick !== false,
+        chest: ui.clickVoice !== false && ui.collarClick !== false,
+      };
+      for (const [group, voice] of presets) {
+        if (!ready || !enabled[group]) voice.clear();
+      }
+      // 本地模型串行推理。首次运行时逐组提交，给实时对话和试听留出机会。
+      if (!ready) return;
+      warmQueue = warmQueue.then(async () => {
+        for (const [group, voice] of presets) {
+          if (turn !== revision) return;
+          if (enabled[group]) await voice.warm();
+        }
+      }).catch(err => console.warn('[预设语音] 加载失败', err));
+    }
+    host.onCommand((cmd) => {
+      if (cmd?.type !== 'tts-ready') return;
+      ready = true;
+      syncVoices();
+    });
+    host.onConfigUpdated((cfg) => {
+      let dirty = false;
+      if (cfg.changed === 'tts') {
+        ready = false;
+        dirty = true;
+      }
+      if ((cfg.changed === 'qInteraction' || cfg.changed === 'settings') && cfg.qInteraction?.dizziness) {
+        dizzy = cfg.qInteraction.dizziness;
+        dirty = true;
+      }
+      if ((cfg.changed === 'petting' || cfg.changed === 'settings') && cfg.petting) {
+        petting = cfg.petting;
+        dirty = true;
+      }
+      if ((cfg.changed === 'ui' || cfg.changed === 'settings') && cfg.ui) {
+        ui = cfg.ui;
+        dirty = true;
+      }
+      if (cfg.changed === 'settings') {
+        presetConfig = { ...presetConfig, ...cfg };
+        configurePresets?.();
+        dirty = true;
+      }
+      if (dirty) syncVoices();
+    });
+    Promise.all([
+      import('./qpet-interaction/voice.js'), import('./voice-presets.js'),
+    ]).then(([{ createPresetVoice }, { presetGroups, createPicker, triggers }]) => {
+      const common = { tts: CONFIG.tts, parseWavHeader, getContext: ensureAudioContext, reportSpeaking };
+      const signatures = new Map();
+      configurePresets = () => {
+        for (const spec of presetGroups(presetConfig)) {
+          const { group } = spec;
+          const signature = JSON.stringify(spec);
+          if (signatures.get(group) === signature) continue;
+          signatures.set(group, signature);
+          presets.get(group)?.clear();
+          if (group === 'dialogue') {
+            const pick = createPicker([spec]);
+            pickDialogue = event => Object.hasOwn(triggers.dialogue, event) ? pick('dialogue', event) : undefined;
+          }
+          const voice = createPresetVoice({ ...common, ...spec,
+            busy: () => window.pet.chatBusy() || [...presets.values()].some(other => other !== voice && other.playing) });
+          presets.set(group, voice);
+          if (group !== 'dialogue') window.pet[(group === 'dizziness' ? 'dizzy' : group) + 'Voice'] = voice;
+        }
+      };
+      configurePresets();
+      syncVoices();
+    }).catch(err => console.warn('[互动语音] 加载失败', err));
+  }
   /** 真实播报状态：回声保护 / 主进程 /state 都以它为准 */
   let isSpeaking = false;
 
@@ -423,9 +641,18 @@
     return String(text || '').replace(/[\[【(（]\s*(开心|难过|生气|平静)\s*[\]】)）]\s*/g, '');
   }
 
+  /** 仅用于 TTS 朗读的英文专名转中文读音，避免 text_lang=zh 时吞英文导致串出参考情绪 wav */
+  function normalizeForTts(text) {
+    return String(text || '')
+      .replace(/\bdoro\b|doro(?=[芽亚雅])/gi, '多洛')
+      .replace(/\bUU\b|UU(?=酱)/gi, '悠悠')
+      .replace(/\bNIKKE\b/gi, '妮姬')
+      .replace(/\bSiren\b/gi, '赛莲');
+  }
+
   /** 截断到 maxChars 以内，尽量在标点处断句 */
   function limitSpeech(text) {
-    const clean = String(text || '')
+    const clean = normalizeForTts(text)
       .replace(/\s+/g, ' ')
       .trim();
     const max = CONFIG.tts.maxChars;
@@ -442,10 +669,30 @@
     return lastPunct >= max * 0.6 ? cut.slice(0, lastPunct + 1) : cut;
   }
 
+  async function applyAudioOutputDevice(ctx, deviceId) {
+    if (!ctx || typeof ctx.setSinkId !== 'function') return;
+    const target = String(deviceId || '').trim();
+    try {
+      await ctx.setSinkId(target);
+    } catch (err) {
+      console.warn(`[audio] 切换播放设备失败 (${target || 'default'})，回退系统默认:`, err);
+      if (target) {
+        try {
+          await ctx.setSinkId('');
+        } catch {
+          /* 忽略 */
+        }
+      }
+    }
+  }
+
   /** 按 WAV 头里的采样率创建播放上下文，避免重采样 */
   function ensureAudioContext(sampleRate) {
     if (!audioCtx) {
       audioCtx = new AudioContext({ sampleRate: sampleRate || CONFIG.tts.sampleRate });
+      if (currentAudioOutputId) {
+        applyAudioOutputDevice(audioCtx, currentAudioOutputId);
+      }
     }
     if (audioCtx.state === 'suspended') {
       audioCtx.resume().catch(() => {});
@@ -575,9 +822,20 @@
       }
     }
 
-    // 首包 / 队列为空时留 streamLeadMs 预缓冲；中途轻微欠载只加极小安全垫，不硬插 200ms 静音
-    const leadSec =
-      (session.sources.size === 0 ? CONFIG.tts.streamLeadMs : CONFIG.tts.streamResumeLeadMs) / 1000;
+    // 首包留 streamLeadMs 预缓冲；中途若发生欠载则自适应抬高缓冲，避免 3060 Ti 负载抖动导致一顿一顿
+    const wasEmpty = session.sources.size === 0;
+    const isUnderrun = wasEmpty && session.started;
+    if (isUnderrun) {
+      session.underruns = (session.underruns || 0) + 1;
+    }
+    const adaptiveBoost = Math.min(
+      Math.max(0, (CONFIG.tts.streamAdaptiveMaxLeadMs || 420) - CONFIG.tts.streamResumeLeadMs),
+      (session.underruns || 0) * 120
+    );
+    const leadMs = wasEmpty
+      ? (session.started ? CONFIG.tts.streamResumeLeadMs + adaptiveBoost : CONFIG.tts.streamLeadMs)
+      : CONFIG.tts.streamResumeLeadMs;
+    const leadSec = leadMs / 1000;
     const startAt = Math.max(ctx.currentTime + leadSec, session.nextTime);
     session.nextTime = startAt + buffer.duration;
 
@@ -642,6 +900,8 @@
     session.talkTimer = 0;
 
     reportSpeaking(false);
+    // TTS 语音播完 0.5s 后淡出头顶回话气泡
+    scheduleHideReplyBubble(500);
 
     if (session.started) finishTalking(session);
     else stopPet();
@@ -650,7 +910,7 @@
     if (idleFallbackTimer) clearTimeout(idleFallbackTimer);
     idleFallbackTimer = setTimeout(() => {
       idleFallbackTimer = 0;
-      if (!voiceSession && !busy) stopPet();
+      if (!voiceSession && !busy && window.pet?.state().view !== 'q') stopPet();
     }, 1800);
 
     if (typeof session.onEnd === 'function') {
@@ -666,6 +926,7 @@
    * 任何新消息 / 打断都可以直接调用，不依赖 onended，也不依赖状态机走完。
    */
   function forceStopVoice(reason = '') {
+    for (const voice of presets.values()) voice.stop();
     const session = voiceSession;
     voiceSession = null;
 
@@ -674,6 +935,8 @@
 
     // 1. 无条件解锁麦克风
     reportSpeaking(false);
+    // TTS 语音播完 0.5s 后淡出头顶回话气泡
+    scheduleHideReplyBubble(500);
 
     // 2. 物理掐断音频和合成队列
     if (session) {
@@ -724,7 +987,7 @@
     try {
       if (window.pet) {
         window.pet.stop();
-        window.pet.play('idle');
+        if (window.pet.state().view !== 'q') window.pet.play('idle');
       }
     } catch {
       /* 动画层不可用时忽略 */
@@ -893,6 +1156,7 @@
   }
 
   function createVoiceSession(emotion, onEnd, opts = null) {
+    for (const voice of presets.values()) voice.stop();
     // 不允许多个语音会话叠着播：新会话先物理切断旧的
     if (voiceSession) forceStopVoice('replace');
 
@@ -900,7 +1164,8 @@
       active: true,
       emotion: emotion || null,
       cache: !!(opts && opts.cache),
-      ref: ttsRefFor(emotion),
+      // 固定台词和设置试听都由网关按当前音色解析参考音频。
+      ref: opts?.cache ? {} : ttsRefFor(emotion),
       sources: new Set(),
       queue: [],
       pumping: false,
@@ -960,15 +1225,23 @@
   async function playSpeechSegment(session, text) {
     if (!session.active || voiceSession !== session) return;
 
-    // 第一道保险：流式空闲超时；请求前挂上，每收到一块音频刷新一次，流结束立刻清理
+    // 第一道保险：拆分「首块 PCM 超时 (25s)」与「包间停流超时 (12s)」；
+    // 44 字节 WAV 头提前到达不视为已出 PCM，避免 Genie 长句推理中途误杀。
+    let gotPcm = false;
+    const reqStartedAt = performance.now();
+    let headerAt = 0;
+    let firstPcmAt = 0;
     const resetWatchdog = () => {
       clearTimeout(session.watchdogTimer);
+      const timeoutMs = gotPcm ? CONFIG.tts.chunkIdleTimeoutMs : CONFIG.tts.firstChunkTimeoutMs;
       session.watchdogTimer = setTimeout(() => {
         if (session.active && voiceSession === session) {
-          console.warn('[voice] watchdog 超时，强制停止');
-          forceStopVoice('watchdog');
+          console.warn(
+            `[voice] ${gotPcm ? 'chunk-idle' : 'first-pcm'} watchdog 超时 (${timeoutMs}ms)，强制停止`
+          );
+          forceStopVoice(gotPcm ? 'watchdog-idle' : 'watchdog-first-pcm');
         }
-      }, CONFIG.tts.idleTimeoutMs);
+      }, timeoutMs);
     };
     resetWatchdog();
 
@@ -992,6 +1265,7 @@
           streaming_mode: 1,
           emotion: session.emotion || '',
           cache: !!session.cache,
+          preset: !!session.cache,
         }),
       });
 
@@ -1003,7 +1277,6 @@
       while (session.active && voiceSession === session) {
         const { value, done } = await reader.read();
         if (done) break;
-        resetWatchdog();
 
         carry = concatBytes(carry, value);
 
@@ -1011,16 +1284,31 @@
           const parsed = parseWavHeader(carry);
           if (!parsed) continue; // 头还没收全
           format = parsed.format;
+          headerAt = performance.now();
           carry = carry.subarray(parsed.headerLength);
           ensureAudioContext(format.sampleRate);
         }
 
-        carry = pushPcm(session, carry, format, false);
+        if (carry.length > 0) {
+          if (!gotPcm) {
+            gotPcm = true;
+            firstPcmAt = performance.now();
+          }
+          resetWatchdog();
+          carry = pushPcm(session, carry, format, false);
+        }
       }
 
-      // 流结束时把不足 160ms 阈值的尾部 PCM 立刻冲刷播放，不丢最后一个字
+      // 流结束时把不足聚合阈值的尾部 PCM 立刻冲刷播放，不丢最后一个字
       if (format && carry.length && session.active && voiceSession === session) {
         carry = pushPcm(session, carry, format, true);
+      }
+      if (firstPcmAt) {
+        const totalMs = Math.round(performance.now() - reqStartedAt);
+        console.log(
+          `[tts-perf] chars=${text.length} header=${Math.round(headerAt - reqStartedAt)}ms ` +
+            `first_pcm=${Math.round(firstPcmAt - reqStartedAt)}ms total=${totalMs}ms | ${text.slice(0, 18)}`
+        );
       }
     } finally {
       clearTimeout(session.watchdogTimer);
@@ -1063,12 +1351,14 @@
 
   function syncEmotionBadgeMode() {
     if (el.log) el.log.classList.toggle('show-emotion-badge', !!CONFIG.ui.showEmotionBadge);
+    pushPanel({ type: 'meta', showEmotionBadge: !!CONFIG.ui.showEmotionBadge });
   }
 
   function setBubbleText(node, text) {
     if (!node) return;
     if (node._textEl) node._textEl.textContent = text;
     else node.textContent = text;
+    if (node._panelId) pushPanel({ type: 'updateBubble', id: node._panelId, text });
   }
 
   function setBubbleEmotion(node, emotion) {
@@ -1077,14 +1367,17 @@
     if (!key) {
       node.removeAttribute('data-emotion');
       node._badgeLabelEl.textContent = '';
+      if (node._panelId) pushPanel({ type: 'updateBubble', id: node._panelId, emotion: '' });
       return;
     }
     node.dataset.emotion = key;
     node._badgeLabelEl.textContent = EMOTION_KEY_TO_TAG[key];
+    if (node._panelId) pushPanel({ type: 'updateBubble', id: node._panelId, emotion: key });
   }
 
   function addBubble(role, text, emotion = null) {
     const node = document.createElement('div');
+    node._panelId = nextPanelNodeId++;
     node.className = `msg ${role}`;
     if (role === 'bot') {
       const badgeEl = document.createElement('span');
@@ -1101,22 +1394,37 @@
       node._textEl = textEl;
       node._badgeEl = badgeEl;
       node._badgeLabelEl = labelEl;
-      if (emotion) setBubbleEmotion(node, emotion);
+      if (emotion) {
+        const key = EMOTION_KEY_TO_TAG[emotion] ? emotion : '';
+        if (key) {
+          node.dataset.emotion = key;
+          labelEl.textContent = EMOTION_KEY_TO_TAG[key];
+        }
+      }
     } else {
       node.textContent = text;
     }
     el.log.appendChild(node);
     scrollToBottom();
+    pushPanel({ type: 'addBubble', id: node._panelId, role, text, emotion });
     return node;
   }
 
   function addTyping() {
     const node = document.createElement('div');
+    node._panelId = nextPanelNodeId++;
     node.className = 'msg bot typing';
     node.innerHTML = '<i></i><i></i><i></i>';
     el.log.appendChild(node);
     scrollToBottom();
+    pushPanel({ type: 'addTyping', id: node._panelId });
     return node;
+  }
+
+  function removeTyping(node) {
+    if (!node) return;
+    if (node._panelId) pushPanel({ type: 'removeNode', id: node._panelId });
+    node.remove();
   }
 
   function autoGrow() {
@@ -1142,9 +1450,16 @@
     const token = ++visibilityToken;
 
     if (value) {
+      hideReplyBubbleNow();
       if (!greeted) {
         greeted = true;
         addBubble('bot', `通讯链路已建立，${CONFIG.userName}。`);
+      }
+
+      if (useStandaloneChat) {
+        visible = true;
+        await requestSpace(CONFIG.panelHeight);
+        return;
       }
 
       // 1. 同步冻结画布（内部已强制 reflow，resize 前布局就固定了）
@@ -1180,12 +1495,22 @@
       return;
     }
 
-    // 关闭：先淡出 → 收窗（主进程保持透明）→ 解冻 → 画一帧 → 恢复可见
+    // 关闭：独立窗模式直接通知主进程播放收回动画并隐藏，主窗不缩放、0 闪烁
     visible = false;
+    if (useStandaloneChat) {
+      if (host && host.setChatVisible) {
+        try {
+          await host.setChatVisible(false);
+        } catch {
+          /* ignore */
+        }
+      }
+      return;
+    }
     el.chat.classList.remove('show');
     el.chat.setAttribute('aria-hidden', 'true');
 
-    await wait(220);
+    await wait(190);
     if (token !== visibilityToken) return;
 
     const resizeWaiter = createResizeWaiter(250);
@@ -1217,6 +1542,8 @@
    * 想恢复“每次唤醒都弹窗”就把 config.ui.respectManualHide 设为 false。
    */
   function autoShowChat(eventName) {
+    if (!CONFIG.ui.autoShowChat) return;
+
     // 手动隐藏优先：语音交互只播报 / 写记录，不再抢焦点弹窗
     if (userHidden && CONFIG.ui.respectManualHide) return;
 
@@ -1708,6 +2035,7 @@
 
     busy = true;
     el.send.disabled = true;
+    pushPanel({ type: 'sending', value: true });
     el.input.value = '';
     autoGrow();
 
@@ -1716,6 +2044,8 @@
     trimHistory();
 
     const typing = addTyping();
+    // 聊天框隐藏时弹出头顶思考气泡（...）
+    showReplyBubbleThinking();
     // 新一句开始：动画回到思考；语音已在函数入口被 forceStopVoice 切断
     startThinking();
 
@@ -1725,6 +2055,7 @@
     let emotion = null;
     let emotionReady = false;
     let speechFrom = 0;
+    let speechChunkIndex = 0;
 
     // 本次回复的语音会话：第一句凑出来时创建，之后所有句子共用
     let streamVoice = null;
@@ -1739,36 +2070,29 @@
       enqueueVoiceText(streamVoice, chunk);
     };
 
-    // 把已收到的干净文本按标点切开，边生成边交给 TTS：
-    // - 第一段（speechFrom === 0）满 firstChunkMinChars(14) 字后遇逗号/句末即可先发，降低长回复开口延迟；
-    // - 后续段按句末标点且满 minChunkChars(20) 字再发，杜绝 2~5 字碎片引发复读与句间卡顿。
+    // 渐进式流式切句：首段 6~8 字起切（含省略号/波浪号/顿号）且有 18 字软上限，
+    // 第二段过渡，后续段满 20 字按句末切分，兼顾极速开口与自然韵律。
     const flushSpeech = (force) => {
       while (cleanReply.length > speechFrom) {
         const rest = cleanReply.slice(speechFrom);
-        const isFirstChunk = speechFrom === 0;
         let cut = -1;
-
-        if (!force && isFirstChunk) {
-          cut = findFirstQuickCut(rest, CONFIG.tts.firstChunkMinChars);
-          if (cut < 0) {
-            if (rest.length < 60) return;
-            const fallback = lastClauseEnd(rest.slice(0, CONFIG.tts.maxChars));
-            cut = fallback > 0 ? fallback : Math.min(rest.length, CONFIG.tts.maxChars);
-          }
+        if (chunker && typeof chunker.findNextSpeechCut === 'function') {
+          cut = chunker.findNextSpeechCut(rest, speechChunkIndex, force, {
+            firstMinStrong: CONFIG.tts.firstChunkMinChars,
+            firstMinWeak: CONFIG.tts.firstChunkWeakChars,
+            firstSoftMax: CONFIG.tts.firstChunkSoftMax,
+            firstHardMax: CONFIG.tts.firstChunkHardMax,
+            minChunkChars: CONFIG.tts.minChunkChars,
+            maxChars: CONFIG.tts.maxChars,
+          });
         } else {
-          cut = lastSentenceEnd(rest);
-          if (cut < 0) {
-            if (!force && rest.length < 60) return;
-            const limit = rest.slice(0, CONFIG.tts.maxChars);
-            const fallback = !force ? lastClauseEnd(limit) : -1;
-            cut = fallback > 0 ? fallback : Math.min(rest.length, CONFIG.tts.maxChars);
-          } else if (!force && countSpeakableChars(rest.slice(0, cut)) < CONFIG.tts.minChunkChars) {
-            // 句末虽已出现但太短（例如“好呀！”“嗯。”），等后面的句子一起合发
-            if (rest.length < 60) return;
-          }
+          // 回退逻辑（模块尚未就绪时）
+          cut = force ? Math.min(rest.length, CONFIG.tts.maxChars) : findFirstQuickCut(rest, CONFIG.tts.firstChunkMinChars);
         }
+        if (cut <= 0) return;
 
         speechFrom += cut;
+        speechChunkIndex += 1;
         pushSpeechChunk(rest.slice(0, cut));
         if (!force && speechFrom >= cleanReply.length) return;
       }
@@ -1790,8 +2114,9 @@
 
       const displayReply = stripInlineEmotionTags(cleanReply);
       if (displayReply) {
+        updateReplyBubbleText(displayReply, emotion);
         if (!bubble) {
-          typing.remove();
+          removeTyping(typing);
           bubble = addBubble('bot', displayReply, emotion);
         } else {
           setBubbleText(bubble, displayReply);
@@ -1817,12 +2142,13 @@
       if (!finalText) throw new Error('模型返回了空内容');
 
       if (!bubble) {
-        typing.remove();
+        removeTyping(typing);
         bubble = addBubble('bot', finalText, emotion);
       } else {
         setBubbleText(bubble, finalText);
         setBubbleEmotion(bubble, emotion);
       }
+      updateReplyBubbleText(finalText, emotion);
       pushHistory('assistant', finalText, emotion);
       trimHistory();
       // 终端日志：本句识别到的情绪标签 / 实际使用的音色 / 回复文本
@@ -1835,14 +2161,17 @@
       } else {
         // 没有可读内容：直接待机，不张嘴（被新输入接管时不要误伤新流程）
         if (mySeq === interactionSeq) stopPet();
+        scheduleHideReplyBubble(2400);
       }
     } catch (err) {
-      typing.remove();
+      removeTyping(typing);
+      hideReplyBubbleNow();
       forceStopVoice('send-error');
       addBubble('error', `通讯中断：${messageOf(err)}`);
     } finally {
       busy = false;
       el.send.disabled = false;
+      pushPanel({ type: 'sending', value: false });
       el.input.focus();
       // 被挤出窗口的消息在后台提炼成日记，不 await，不影响回复速度
       scheduleSummary();
@@ -1877,7 +2206,7 @@
 
   el.input.addEventListener('input', autoGrow);
 
-  el.close.addEventListener('click', () => {
+  function handleCloseByUser() {
     clearAutoHideTimer();
     // 手动关闭：记住用户的选择，后续语音消息不再强行弹窗
     userHidden = true;
@@ -1885,10 +2214,11 @@
     // 手动关闭时把还没记进日记的对话立即总结掉（后台执行，不阻塞关闭）
     flushSummary(history.slice(1));
     setVisible(false);
-  });
+  }
 
-  el.clear.addEventListener('click', () => {
+  function handleClearChat() {
     el.log.innerHTML = '';
+    pushPanel({ type: 'clear' });
     pendingMessages.length = 0;
     history.length = 0;
     history.push({ role: 'system', content: CONFIG.systemPrompt });
@@ -1900,7 +2230,23 @@
       summaryTimer = 0;
     }
     addBubble('bot', '记录已清空。');
-  });
+  }
+
+  el.close.addEventListener('click', handleCloseByUser);
+  el.clear.addEventListener('click', handleClearChat);
+
+  if (host && host.onChatPanelAction) {
+    host.onChatPanelAction((action) => {
+      if (!action || !action.type) return;
+      if (action.type === 'send' && typeof action.text === 'string') {
+        send(action.text);
+      } else if (action.type === 'close') {
+        handleCloseByUser();
+      } else if (action.type === 'clear') {
+        handleClearChat();
+      }
+    });
+  }
 
   // 主进程右键菜单 / 视角切换 -> 切换面板（仅用户手动操作才记为手动隐藏）
   if (host && host.onChatToggle) {
@@ -1947,20 +2293,57 @@
         }
       }
       const rp = (cfg && cfg.roleplay) || null;
-      if (rp && typeof rp.userName === 'string' && rp.userName.trim()) {
-        CONFIG.userName = rp.userName.trim();
+      if (rp) {
+        if (typeof rp.name === 'string' && rp.name.trim()) {
+          CONFIG.name = rp.name.trim();
+          const nameEl = document.getElementById('chat-name');
+          if (nameEl) nameEl.textContent = CONFIG.name;
+          pushPanel({ type: 'meta', name: CONFIG.name });
+        }
+        if (typeof rp.userName === 'string' && rp.userName.trim()) {
+          CONFIG.userName = rp.userName.trim();
+        }
+        if (typeof rp.systemPrompt === 'string') {
+          currentBaseSystemPrompt = rp.systemPrompt.trim() || DEFAULT_FALLBACK_PROMPT;
+        }
+        if (typeof rp.speechStyle === 'string') {
+          currentSpeechStyle = rp.speechStyle.trim().toLowerCase() || 'default';
+        }
+        if (typeof rp.speechStyleCustom === 'string') {
+          currentSpeechStyleCustom = rp.speechStyleCustom.trim();
+        }
         CONFIG.systemPrompt = buildSystemPrompt(CONFIG.userName);
         if (history[0] && history[0].role === 'system') {
           history[0].content = CONFIG.systemPrompt;
         }
       }
       const ui = (cfg && cfg.ui) || null;
-      if (ui && typeof ui.showEmotionBadge === 'boolean') {
+      if (cfg && cfg.audio && typeof cfg.audio === 'object') {
+        const nextOutId = String(cfg.audio.outputDeviceId || '').trim();
+        if (nextOutId !== currentAudioOutputId) {
+          currentAudioOutputId = nextOutId;
+          if (audioCtx) applyAudioOutputDevice(audioCtx, currentAudioOutputId);
+          console.log(`[config] 播放设备已热更新：${cfg.audio.outputDeviceLabel || '跟随系统默认'}`);
+        }
+      }
+      if (ui && typeof ui.autoShowChat === 'boolean' && ui.autoShowChat !== CONFIG.ui.autoShowChat) {
+        CONFIG.ui.autoShowChat = ui.autoShowChat;
+        // 主动重新开启后，下次语音交互即可弹窗。
+        if (ui.autoShowChat) userHidden = false;
+      }
+      if (ui && typeof ui.showEmotionBadge === 'boolean' && ui.showEmotionBadge !== CONFIG.ui.showEmotionBadge) {
         CONFIG.ui.showEmotionBadge = ui.showEmotionBadge;
         syncEmotionBadgeMode();
         if (cfg.changed === 'ui') {
           console.log(`[config] 显示情绪徽标：${CONFIG.ui.showEmotionBadge ? '开启' : '关闭'}`);
         }
+      }
+      if (ui && typeof ui.replyBubble === 'boolean') {
+        CONFIG.ui.replyBubble = ui.replyBubble;
+        if (!CONFIG.ui.replyBubble) hideReplyBubbleNow();
+      }
+      if (ui && typeof ui.bubbleFont === 'string' && ui.bubbleFont !== CONFIG.ui.bubbleFont) {
+        applyBubbleFont(ui.bubbleFont.trim().toLowerCase());
       }
     });
   }
@@ -1968,7 +2351,7 @@
   // Python 语音助手通过主进程桥接过来的文本
   if (host && host.onChatSend) {
     host.onChatSend((data) => {
-      const text = data && typeof data.text === 'string' ? data.text.trim() : '';
+      let text = data && typeof data.text === 'string' ? data.text.trim() : '';
       if (!text) return;
 
       const eventName = data && typeof data.event === 'string' ? data.event : '';
@@ -1976,14 +2359,25 @@
       // bypassLLM：唤醒问候 / 告别语，直接上屏 + 本地 TTS，不请求大模型，不耗 token
       if (data.bypassLLM) {
         // 特殊播报可以指定情绪音色，例如声纹不匹配时走 angry
-        const bypassEmotion =
-          data && typeof data.emotion === 'string' && data.emotion ? data.emotion : null;
+        const row = pickDialogue?.(eventName);
+        if (row) text = row.text;
+        const bypassEmotion = row ? row.emotion || null : data.emotion || null;
         // timeout_exit 是收尾告别，不抢焦点；wake 才按隐藏状态决定是否展开
         if (eventName !== 'timeout_exit' && eventName !== 'voiceprint_reject') {
           autoShowChat(eventName);
         }
 
+        // 禁用某个场景的全部台词只会静音，仍然处理唤醒、退出与自动收起。
+        if (row === null) {
+          if (data.exit) pendingMessages.length = 0;
+          if (data.exit || eventName === 'timeout_exit') {
+            stopPet();
+            if (CONFIG.ui.autoHideChat) { autoHidden = true; setVisible(false); }
+          }
+          return;
+        }
         addBubble('bot', text, bypassEmotion);
+        updateReplyBubbleText(text, bypassEmotion);
         logEmotion(bypassEmotion, text);
         // 声纹拒绝语只是提醒，不算正常对话，不写入历史 / 日记
         if (eventName !== 'voiceprint_reject') {
@@ -2027,32 +2421,6 @@
 
       autoShowChat(eventName);
       send(text);
-    });
-  }
-
-  // 单击角色呼出 / 收起（拖拽超过阈值不算点击，避免拖动时误触）
-  if (el.canvas) {
-    let down = null;
-    el.canvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      down = { x: e.screenX, y: e.screenY, t: performance.now() };
-    });
-    el.canvas.addEventListener('pointerup', (e) => {
-      if (!down) return;
-      const moved = Math.abs(e.screenX - down.x) + Math.abs(e.screenY - down.y) > 4;
-      const quick = performance.now() - down.t < 350;
-      down = null;
-      if (!moved && quick) {
-        clearAutoHideTimer();
-        const closing = visible;
-        userHidden = visible;
-        autoHidden = false;
-        if (closing) flushSummary(history.slice(1));
-        setVisible(!visible);
-      }
-    });
-    el.canvas.addEventListener('pointercancel', () => {
-      down = null;
     });
   }
 

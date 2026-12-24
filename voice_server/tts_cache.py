@@ -169,25 +169,41 @@ def collect_fixed_phrases(config: dict[str, Any] | None) -> list[tuple[str, str]
         seen.add((t, e))
         items.append((t, e))
 
-    kws_cfg = cfg.get("kws") or {}
-    if isinstance(kws_cfg, dict):
-        if kws_cfg.get("wake_reply"):
-            _add(kws_cfg.get("wake_reply"), "")
-        if kws_cfg.get("exit_reply"):
-            _add(kws_cfg.get("exit_reply"), "")
-        timeouts = kws_cfg.get("timeout_replies")
-        if isinstance(timeouts, list):
-            for line in timeouts:
-                _add(line, "")
+    custom = (cfg.get("dialogues") or {}).get("dialogue")
+    if isinstance(custom, list):
+        for row in custom:
+            if isinstance(row, dict) and row.get("enabled", True):
+                _add(row.get("text"), row.get("emotion"))
+        return items
 
-    for text, emotion in DEFAULT_FIXED_PHRASES:
-        _add(text, emotion)
+    tones = cfg.get("presetTones") or {}
+    def tone(event: str, default: str = "") -> str:
+        value = tones.get("dialogue." + event)
+        return value if value in ("happy", "neutral", "sad", "angry") else default
+
+    kws = cfg.get("kws") or {}
+    _add(kws.get("wake_reply") or DEFAULT_FIXED_PHRASES[0][0], tone("wake"))
+    _add(kws.get("exit_reply") or DEFAULT_FIXED_PHRASES[1][0], tone("exit"))
+    timeouts = kws.get("timeout_replies")
+    if not isinstance(timeouts, list) or not timeouts:
+        timeouts = [text for text, _ in DEFAULT_FIXED_PHRASES[2:]]
+    for index, text in enumerate(timeouts):
+        _add(text, tone(f"timeout{index}"))
 
     vp_cfg = cfg.get("voiceprint") or {}
     if isinstance(vp_cfg, dict) and vp_cfg.get("mismatch_reply"):
-        _add(vp_cfg.get("mismatch_reply"), vp_cfg.get("mismatch_emotion") or "angry")
-
+        _add(vp_cfg["mismatch_reply"], tone("voiceprint_reject", vp_cfg.get("mismatch_emotion") or "angry"))
     return items
+
+
+# 请求只能选择固定类别，不能指定文件系统路径。
+CACHE_GROUPS = {
+    "dialogue": "dialogue",
+    "petting": "interaction/petting",
+    "dizziness": "interaction/dizziness",
+    "face": "interaction/face",
+    "chest": "interaction/chest",
+}
 
 
 class TTSDiskCache:
@@ -200,22 +216,42 @@ class TTSDiskCache:
         self.hits = 0
         self.misses = 0
 
-    def _path_for(self, key: str) -> Path:
-        return self.cache_dir / f"{key}.wav"
+    def _path_for(self, key: str, group: str, *, migrate: bool = False) -> Path:
+        folder = CACHE_GROUPS.get(group, "dialogue")
+        target = self.cache_dir / folder / f"{key}.wav"
+        if migrate and not target.exists():
+            # 旧版只有指纹文件名，按首次命中的实际用途归档。
+            legacy = self.cache_dir / target.name
+            if not legacy.is_file():
+                legacy = self.cache_dir / "legacy" / target.name
+            if legacy.is_file():
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    legacy.rename(target)
+                except OSError:
+                    if not target.exists():
+                        return legacy
+        return target
 
-    def has(self, key: str) -> bool:
+    def _files(self):
+        for folder in ("", "legacy", *CACHE_GROUPS.values()):
+            for path in (self.cache_dir / folder).glob("*.wav"):
+                if path.is_file():
+                    yield path
+
+    def has(self, key: str, group: str = "dialogue") -> bool:
         if not self.enabled:
             return False
-        p = self._path_for(key)
+        p = self._path_for(key, group, migrate=True)
         try:
             return p.is_file() and p.stat().st_size >= MIN_VALID_WAV_BYTES
         except OSError:
             return False
 
-    def get(self, key: str) -> bytes | None:
+    def get(self, key: str, group: str = "dialogue") -> bytes | None:
         if not self.enabled:
             return None
-        p = self._path_for(key)
+        p = self._path_for(key, group, migrate=True)
         try:
             if not p.is_file():
                 self.misses += 1
@@ -234,16 +270,16 @@ class TTSDiskCache:
             self.misses += 1
             return None
 
-    def put(self, key: str, raw_wav: bytes) -> bool:
+    def put(self, key: str, raw_wav: bytes, group: str = "dialogue") -> bool:
         if not self.enabled:
             return False
         fixed = finalize_wav_bytes(raw_wav)
         if fixed is None:
             return False
         try:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            target = self._path_for(key)
-            tmp = self.cache_dir / f".{key}.{os.getpid()}.tmp"
+            target = self._path_for(key, group)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.parent / f".{key}.{os.getpid()}.tmp"
             tmp.write_bytes(fixed)
             os.replace(tmp, target)
             self._prune()
@@ -254,7 +290,7 @@ class TTSDiskCache:
 
     def _prune(self) -> None:
         try:
-            files = [p for p in self.cache_dir.glob("*.wav") if p.is_file()]
+            files = list(self._files())
             if len(files) <= self.max_entries:
                 return
             files.sort(key=lambda p: p.stat().st_mtime)
@@ -270,7 +306,7 @@ class TTSDiskCache:
         count = 0
         if self.cache_dir.is_dir():
             try:
-                count = sum(1 for p in self.cache_dir.glob("*.wav") if p.is_file())
+                count = sum(1 for _ in self._files())
             except OSError:
                 count = 0
         return {

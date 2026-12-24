@@ -1,9 +1,9 @@
 {
   "name": "siren-pet",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "private": true,
   "description": "SirenPet: Electron + Spine 4.1 AI Desktop Pet with pluggable local/cloud TTS, voice packs, and optional KWS/ASR voice assistant",
-  "author": "Siren",
+  "author": "全岛饭盒",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
@@ -29,6 +29,11 @@
       "index.css",
       "splash.html",
       "settings.html",
+      "hotkey.html",
+      "chat-panel.html",
+      "reply-bubble.html",
+      "hud.html",
+      "assets/fonts/**/*",
       "package.json"
     ],
     "extraResources": [
@@ -80,6 +85,7 @@
       }
     ],
     "win": {
+      "icon": "../assets/model/_ico.ico",
       "target": [
         {
           "target": "dir",

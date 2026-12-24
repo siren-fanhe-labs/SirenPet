@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+  />
+  <title>SirenPet 图层调试</title>
+  <link rel="stylesheet" href="index.css" />
+  <style>
+    html, body {
+      background: #10131c;
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+    #hud {
+      position: fixed;
+      inset: 0;
+      max-height: none;
+      border-radius: 0;
+      background: #10131c;
+      backdrop-filter: none;
+      border: 1px solid rgba(127, 212, 255, 0.2);
+      padding: 8px 10px;
+    }
+    .hud-drag {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 6px;
+      margin-bottom: 6px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      -webkit-app-region: drag;
+      cursor: move;
+    }
+    .hud-drag-title {
+      color: #7fd4ff;
+      font-weight: 700;
+      font-size: 12px;
+      user-select: none;
+    }
+    .hud-close {
+      -webkit-app-region: no-drag;
+      width: 22px !important;
+      height: 22px !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      text-align: center !important;
+      line-height: 22px !important;
+      border-radius: 4px !important;
+      background: rgba(255, 255, 255, 0.08) !important;
+      color: #d7e0f0 !important;
+    }
+    .hud-close:hover {
+      background: rgba(255, 110, 110, 0.4) !important;
+      color: #fff !important;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud"></div>
+  <script src="src/hud.js"></script>
+</body>
+</html>

@@ -76,6 +76,10 @@ class BaseTTSProvider:
     async def shutdown(self) -> None:
         return None
 
+    def abort_current(self) -> None:
+        """可选：在后台预热占锁时被前台实时请求抢占中断。"""
+        return None
+
     async def synthesize_stream(self, req: TTSRequest) -> AsyncIterator[bytes]:
         raise NotImplementedError
         yield b""  # pragma: no cover

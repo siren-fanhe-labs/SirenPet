@@ -6,7 +6,8 @@
     conda activate sirenpet
     python voice_studio/enroll_voice.py
 
-默认录 3 段，每段 4 秒；也可以自定义：
+默认录 3~5 段，每段按回车开始、说完后按回车结束；也可以自定义段数或固定时长：
+    python enroll_voice.py --segments 4
     python enroll_voice.py --segments 4 --seconds 5
 
 保存位置来自 config/config.json 的 voiceprint.my_voice_path。
@@ -16,6 +17,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 
 import numpy as np
@@ -191,11 +193,94 @@ def extract_embedding(extractor, samples):
     return emb / norm
 
 
+DEFAULT_MAX_SECONDS = 60.0
+
+
+def _flush_stdin():
+    """清空 Windows 控制台残留按键，避免倒计时期间误按回车提前结束录音。"""
+    if sys.stdin is None or not sys.stdin.isatty():
+        return
+    try:
+        import msvcrt
+
+        while msvcrt.kbhit():
+            msvcrt.getwch()
+    except Exception:
+        pass
+
+
 def record(seconds):
     frames = int(round(seconds * SAMPLE_RATE))
     audio = sd.rec(frames, samplerate=SAMPLE_RATE, channels=CHANNELS, dtype="float32")
     sd.wait()
     return audio[:, 0].astype(np.float32)
+
+
+def record_until_enter(max_seconds=DEFAULT_MAX_SECONDS):
+    """持续录音直到用户按下回车（或达到 max_seconds 安全上限）。"""
+    max_frames = int(round(max_seconds * SAMPLE_RATE)) if max_seconds and max_seconds > 0 else 0
+    chunks = []
+    total_frames = 0
+    lock = threading.Lock()
+    stop_event = threading.Event()
+    reached_limit = threading.Event()
+
+    def callback(indata, frames, _time_info, _status):
+        nonlocal total_frames
+        if stop_event.is_set():
+            raise sd.CallbackStop()
+        data = indata[:, 0].copy()
+        with lock:
+            if max_frames > 0 and total_frames + frames >= max_frames:
+                remain = max_frames - total_frames
+                if remain > 0:
+                    chunks.append(data[:remain])
+                    total_frames += remain
+                stop_event.set()
+                reached_limit.set()
+                raise sd.CallbackStop()
+            chunks.append(data)
+            total_frames += frames
+
+    def on_timeout():
+        with lock:
+            if stop_event.is_set() and not reached_limit.is_set():
+                return
+            stop_event.set()
+            reached_limit.set()
+        print(
+            f"\n  [提示] 已达到最长录音时长（{max_seconds:.0f} 秒），已自动停止，请按回车继续……",
+            flush=True,
+        )
+
+    _flush_stdin()
+    timer = threading.Timer(max_seconds, on_timeout) if max_seconds and max_seconds > 0 else None
+    if timer is not None:
+        timer.daemon = True
+        timer.start()
+
+    try:
+        with sd.InputStream(
+            samplerate=SAMPLE_RATE,
+            channels=CHANNELS,
+            dtype="float32",
+            callback=callback,
+        ):
+            try:
+                input()
+            except EOFError:
+                sys.exit("[错误] 非交互模式下无法按回车结束录音，请使用 --seconds 指定固定时长")
+            finally:
+                with lock:
+                    stop_event.set()
+    finally:
+        if timer is not None:
+            timer.cancel()
+
+    with lock:
+        if not chunks:
+            return np.zeros(0, dtype=np.float32)
+        return np.concatenate(chunks, axis=0).astype(np.float32)
 
 
 def main():
@@ -206,7 +291,18 @@ def main():
 
     parser = argparse.ArgumentParser(description="注册赛莲的声纹")
     parser.add_argument("--segments", type=int, default=default_segments, help="录音段数（3~5）")
-    parser.add_argument("--seconds", type=float, default=4.0, help="每段时长（3~5 秒）")
+    parser.add_argument(
+        "--seconds",
+        type=float,
+        default=None,
+        help="可选：每段固定录音时长（秒）；不指定则说完后按回车结束",
+    )
+    parser.add_argument(
+        "--max-seconds",
+        type=float,
+        default=DEFAULT_MAX_SECONDS,
+        help=f"按回车结束模式下的单段最长录音时长（秒，默认 {int(DEFAULT_MAX_SECONDS)}）",
+    )
     parser.add_argument(
         "--out", default="", help="声纹输出路径（默认按 config；打包版默认存到 SirenPetData 数据目录）"
     )
@@ -214,8 +310,10 @@ def main():
 
     if not 3 <= args.segments <= 5:
         sys.exit("[错误] 录音段数需要在 3~5 之间")
-    if not 3.0 <= args.seconds <= 5.0:
-        sys.exit("[错误] 每段时长需要在 3~5 秒之间")
+    if args.seconds is not None and not 1.0 <= args.seconds <= 60.0:
+        sys.exit("[错误] 每段固定时长需要在 1~60 秒之间")
+    if args.max_seconds <= 0:
+        sys.exit("[错误] 最长录音时长需要大于 0")
 
     model_path = resolve_path(vp.get("model_path") or DEFAULT_MODEL_REL)
     out_path = resolve_output_path(args.out, config)
@@ -228,32 +326,49 @@ def main():
     except Exception as exc:  # noqa: BLE001
         sys.exit(f"[错误] 找不到输入设备：{exc}")
 
-    print(
-        f"[enroll] 共录 {args.segments} 段，每段 {args.seconds:.1f} 秒。"
-        "请照着核心语句自然地念，语速和平时说话保持一致。"
-    )
+    if args.seconds is None:
+        print(
+            f"[enroll] 共录 {args.segments} 段，每段说完后按回车结束（最长 {args.max_seconds:.0f} 秒）。"
+            "请照着核心语句自然地念，语速和平时说话保持一致。"
+        )
+    else:
+        print(
+            f"[enroll] 共录 {args.segments} 段，每段 {args.seconds:.1f} 秒。"
+            "请照着核心语句自然地念，语速和平时说话保持一致。"
+        )
     print("[enroll] 核心语句：")
     for idx, text in enumerate(sentences[: args.segments]):
         print(f"  {idx + 1}. {text}")
 
+    interactive = sys.stdin is not None and sys.stdin.isatty()
     embeddings = []
     for i in range(args.segments):
         text = sentences[i % len(sentences)]
-        try:
-            input(f"\n第 {i + 1}/{args.segments} 段：请朗读 ->「{text}」\n准备好后按回车开始……")
-        except EOFError:
-            print(f"\n第 {i + 1}/{args.segments} 段：请朗读 ->「{text}」")
-        for n in (3, 2, 1):
-            print(f"  {n} 秒后开始录音……")
-            time.sleep(1)
-        print("  [MIC] 录音中，请说话……")
-        samples = record(args.seconds)
-        print("  [OK] 本段录制完成")
+        while True:
+            try:
+                input(f"\n第 {i + 1}/{args.segments} 段：请朗读 ->「{text}」\n准备好后按回车开始……")
+            except EOFError:
+                print(f"\n第 {i + 1}/{args.segments} 段：请朗读 ->「{text}」")
+            for n in (3, 2, 1):
+                print(f"  {n} 秒后开始录音……")
+                time.sleep(1)
+            if args.seconds is None:
+                print("  [MIC] 录音中，请说话（说完后按回车结束）……", flush=True)
+                samples = record_until_enter(args.max_seconds)
+            else:
+                print("  [MIC] 录音中，请说话……", flush=True)
+                samples = record(args.seconds)
+            duration = samples.size / float(SAMPLE_RATE)
+            print(f"  [OK] 本段录制完成（{duration:.1f} 秒）")
 
-        try:
-            emb = extract_embedding(extractor, samples)
-        except Exception as exc:  # noqa: BLE001
-            sys.exit(f"[错误] 第 {i + 1} 段提取声纹失败：{exc}")
+            try:
+                emb = extract_embedding(extractor, samples)
+                break
+            except Exception as exc:  # noqa: BLE001
+                if interactive:
+                    print(f"  [重试] 第 {i + 1} 段提取声纹失败：{exc}，请重新录制本段。")
+                    continue
+                sys.exit(f"[错误] 第 {i + 1} 段提取声纹失败：{exc}")
         embeddings.append(emb)
 
     stack = np.stack(embeddings, axis=0)
