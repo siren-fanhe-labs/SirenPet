@@ -1707,6 +1707,7 @@ ipcMain.handle('settings:load', () => {
     config: { ...raw, dialogues: APP_CONFIG.dialogues },
     defaultRoleplay: loadDefaultRoleplay(),
     scaleState: getScaleState(),
+    animations: Array.isArray(petState.animations) ? petState.animations.slice() : [],
     configPath: CONFIG_FILE_PATH,
     isFirstRun: settingsIsFirstRun,
   };
@@ -1723,7 +1724,7 @@ ipcMain.handle('settings:save', (_e, patch) => {
     const prevMode = (() => {
       const k = raw.kws || {};
       const m = String(k.input_mode || '').trim().toLowerCase();
-      if (m === 'kws' || m === 'ptt' || m === 'off') return m;
+      if (m === 'kws' || m === 'vad' || m === 'ptt' || m === 'off') return m;
       return k.enabled === false ? 'off' : 'kws';
     })();
     const prevInputDevice = String((raw.audio && raw.audio.inputDeviceName) || '').trim();

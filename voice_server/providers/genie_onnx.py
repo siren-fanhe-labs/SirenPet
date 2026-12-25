@@ -23,14 +23,61 @@ WARMUP_TEXT = "在的"
 NO_INTERNAL_SPLIT_MAX_CHARS = 45
 
 
-def trim_pcm_silence(pcm: bytes, sample_rate: int = 32000, pad_ms: int = 60, threshold: float = 0.004) -> bytes:
-    """裁掉 Genie 每段开头（前置句号导致）与结尾多余的死静音，只保留自然气口。"""
+def trim_pcm_silence(
+    pcm: bytes,
+    sample_rate: int = 32000,
+    pad_ms: int = 60,
+    threshold: float = 0.004,
+    rms_threshold: float = 0.010,
+    anchor_rms: float = 0.025,
+    frame_ms: int = 20,
+    gap_ms: int = 100,
+) -> bytes:
+    """裁掉 Genie 每段开头与结尾多余的死静音与孤立微弱气声，保留自然气口与正常清辅音起音。"""
     if not pcm or len(pcm) < 4:
         return pcm
     usable = len(pcm) - (len(pcm) % 2)
     samples = np.frombuffer(pcm[:usable], dtype="<i2")
     if samples.size == 0:
         return pcm
+
+    frame_len = max(1, int(sample_rate * frame_ms / 1000))
+    n_frames = samples.size // frame_len
+    if n_frames >= 3:
+        norm = samples[: n_frames * frame_len].astype(np.float32).reshape(n_frames, frame_len) / 32768.0
+        frame_rms = np.sqrt(np.mean(norm * norm, axis=1))
+        active_frames = np.where(frame_rms >= rms_threshold)[0]
+        if active_frames.size > 0:
+            first_f = int(active_frames[0])
+            last_f = int(active_frames[-1])
+
+            # 若开头低能气声与后续主语音之间存在 >= gap_ms 的静音断层，跳过这段孤立气声
+            strong_frames = np.where(frame_rms >= anchor_rms)[0]
+            if strong_frames.size > 0:
+                anchor_f = int(strong_frames[0])
+                gap_frames = max(2, int(round(gap_ms / frame_ms)))
+                quiet_thresh = min(rms_threshold * 0.8, 0.008)
+                run_start = -1
+                skip_to_after_gap = -1
+                for f in range(first_f, anchor_f):
+                    if frame_rms[f] < quiet_thresh:
+                        if run_start < 0:
+                            run_start = f
+                        if f - run_start + 1 >= gap_frames:
+                            skip_to_after_gap = f + 1
+                    else:
+                        run_start = -1
+                if skip_to_after_gap >= 0:
+                    after = active_frames[active_frames >= skip_to_after_gap]
+                    if after.size > 0:
+                        first_f = int(after[0])
+
+            pad = int(sample_rate * pad_ms / 1000)
+            start = max(0, first_f * frame_len - pad)
+            end = min(samples.size, (last_f + 1) * frame_len + pad)
+            return samples[start:end].tobytes()
+
+    # 回退：极短片段或整体音量极轻时使用原单点峰值阈值，避免误裁整段
     peak_i16 = int(32768 * threshold)
     active = np.where(np.abs(samples) >= peak_i16)[0]
     if active.size == 0:
@@ -123,13 +170,61 @@ def _apply_genie_patches() -> None:
 
     ToneSandhi._merge_continuous_three_tones_2 = _safe_merge_continuous_three_tones_2
 
-    # 补丁 2：前端打断触发 stop_event 时，t2s_cpu 返回 None 导致的 TypeError
+    # 补丁 2：去除 Genie 硬编码的前置「。」（显著减少句首气声/停顿，可设 GENIE_LEADING_PERIOD=1 恢复）
+    # 同时捕获前端打断触发 stop_event 时 t2s_cpu 返回 None 导致的 TypeError
     from genie_tts.Core.Inference import GENIE
+    from genie_tts.GetPhonesAndBert import get_phones_and_bert
 
     original_tts = GENIE.tts
 
+    def _leading_period_enabled() -> bool:
+        return os.environ.get("GENIE_LEADING_PERIOD", "0").strip().lower() not in ("0", "false", "no", "off", "")
+
     def _safe_genie_tts(self, *args, **kwargs):
         try:
+            if not _leading_period_enabled():
+                # 绑定参数兼容位置/关键字调用，跳过原实现中的 text = '。' + text
+                text = kwargs.get("text") if "text" in kwargs else args[0]
+                prompt_audio = kwargs.get("prompt_audio") if "prompt_audio" in kwargs else args[1]
+                encoder = kwargs.get("encoder") if "encoder" in kwargs else args[2]
+                first_stage_decoder = kwargs.get("first_stage_decoder") if "first_stage_decoder" in kwargs else args[3]
+                stage_decoder = kwargs.get("stage_decoder") if "stage_decoder" in kwargs else args[4]
+                vocoder = kwargs.get("vocoder") if "vocoder" in kwargs else args[5]
+                prompt_encoder = kwargs.get("prompt_encoder") if "prompt_encoder" in kwargs else args[6]
+                language = kwargs.get("language") if "language" in kwargs else (args[7] if len(args) > 7 else "japanese")
+
+                text_seq, text_bert = get_phones_and_bert(text, language=language)
+                semantic_tokens = self.t2s_cpu(
+                    ref_seq=prompt_audio.phonemes_seq,
+                    ref_bert=prompt_audio.text_bert,
+                    text_seq=text_seq,
+                    text_bert=text_bert,
+                    ssl_content=prompt_audio.ssl_content,
+                    encoder=encoder,
+                    first_stage_decoder=first_stage_decoder,
+                    stage_decoder=stage_decoder,
+                )
+                if semantic_tokens is None:
+                    return None
+                eos_indices = np.where(semantic_tokens >= 1024)
+                if len(eos_indices[0]) > 0:
+                    first_eos_index = eos_indices[-1][0]
+                    semantic_tokens = semantic_tokens[..., :first_eos_index]
+
+                if prompt_encoder is None:
+                    return vocoder.run(None, {
+                        "text_seq": text_seq,
+                        "pred_semantic": semantic_tokens,
+                        "ref_audio": prompt_audio.audio_32k,
+                    })[0]
+                prompt_audio.update_global_emb(prompt_encoder=prompt_encoder)
+                return vocoder.run(None, {
+                    "text_seq": text_seq,
+                    "pred_semantic": semantic_tokens,
+                    "ge": prompt_audio.global_emb,
+                    "ge_advanced": prompt_audio.global_emb_advanced,
+                })[0]
+
             return original_tts(self, *args, **kwargs)
         except TypeError:
             if self.stop_event.is_set():

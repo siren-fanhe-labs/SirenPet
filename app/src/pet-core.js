@@ -494,7 +494,8 @@
       if (isQ()) {
         qPlayer.reset();
         reportState();
-      } else if (host) host.quit();
+      }
+      // 取消按 Esc 退出整个程序，改为停在当前待机画面
     }
   });
 
@@ -1103,7 +1104,90 @@
     const n = Number(val);
     return [0, 15, 30, 60, 120, 144].includes(n) ? n : 60;
   }
+  function normalizeIdleInterval(val) {
+    const n = Math.round(Number(val));
+    return Number.isFinite(n) && n >= 1 && n <= 3600 ? n : 20;
+  }
   let fpsLimit = normalizeFpsLimit(window.appConfig?.ui?.fpsLimit);
+  let idleOverlayTimer = 0;
+  let idleOverlayLastName = '';
+  let idleOverlayCfg = {
+    enabled: window.appConfig?.ui?.idleOverlayEnabled === true,
+    action: String(window.appConfig?.ui?.idleOverlayAction || '__random__').trim() || '__random__',
+    intervalSec: normalizeIdleInterval(window.appConfig?.ui?.idleOverlayIntervalSec),
+    pool: Array.isArray(window.appConfig?.ui?.idleOverlayPool) ? window.appConfig.ui.idleOverlayPool.filter(Boolean) : [],
+  };
+
+  function clearIdleOverlayTimer() {
+    if (idleOverlayTimer) {
+      clearTimeout(idleOverlayTimer);
+      idleOverlayTimer = 0;
+    }
+  }
+
+  function scheduleIdleOverlay(delayMs) {
+    clearIdleOverlayTimer();
+    if (!idleOverlayCfg.enabled) return;
+    idleOverlayTimer = setTimeout(runIdleOverlayTick, Math.max(1000, delayMs));
+  }
+
+  function runIdleOverlayTick() {
+    idleOverlayTimer = 0;
+    if (!idleOverlayCfg.enabled) return;
+    // 若当前正在播动作、互动或聊天，等动作彻底结束后再重新按完整间隔计时（绝不打断）
+    if (
+      isQ() || !app.ready || !app.controller || !app.animations.length ||
+      pointer || menuOpen || document.hidden || petting?.active || window.pet.chatBusy?.() ||
+      window.pet.dizzyVoice?.playing || window.pet.pettingVoice?.playing ||
+      window.pet.faceVoice?.playing || window.pet.chestVoice?.playing ||
+      app.controller.action
+    ) {
+      scheduleIdleOverlay(1000);
+      return;
+    }
+
+    const baseName = app.controller.base;
+    let chosen = '';
+    if (idleOverlayCfg.action && idleOverlayCfg.action !== '__random__' && app.animations.includes(idleOverlayCfg.action)) {
+      chosen = idleOverlayCfg.action;
+    } else {
+      const candidates = app.animations.filter((n) => n !== baseName && !/idle/i.test(n));
+      const allPool = candidates.length ? candidates : app.animations.filter((n) => n !== baseName);
+      const selected = idleOverlayCfg.pool.length
+        ? allPool.filter((n) => idleOverlayCfg.pool.includes(n))
+        : [];
+      const pool = selected.length ? selected : allPool;
+      if (!pool.length) {
+        scheduleIdleOverlay(idleOverlayCfg.intervalSec * 1000);
+        return;
+      }
+      const fresh = pool.filter((n) => n !== idleOverlayLastName);
+      const pickPool = fresh.length ? fresh : pool;
+      chosen = pickPool[Math.floor(Math.random() * pickPool.length)];
+    }
+    if (!chosen) {
+      scheduleIdleOverlay(idleOverlayCfg.intervalSec * 1000);
+      return;
+    }
+    idleOverlayLastName = chosen;
+    play(chosen, { loop: false });
+    // 取动作自身时长，等动作完整播完后再额外等待 intervalSec 秒，彻底避免中途打断
+    const animObj = app.data?.findAnimation?.(chosen);
+    const animMs = animObj && Number.isFinite(animObj.duration) ? Math.ceil(animObj.duration * 1000) : 2000;
+    scheduleIdleOverlay(animMs + idleOverlayCfg.intervalSec * 1000);
+  }
+
+  function configureIdleOverlay(nextUi) {
+    idleOverlayCfg = {
+      enabled: nextUi?.idleOverlayEnabled === true,
+      action: String(nextUi?.idleOverlayAction || '__random__').trim() || '__random__',
+      intervalSec: normalizeIdleInterval(nextUi?.idleOverlayIntervalSec),
+      pool: Array.isArray(nextUi?.idleOverlayPool) ? nextUi.idleOverlayPool.filter(Boolean) : [],
+    };
+    scheduleIdleOverlay(idleOverlayCfg.intervalSec * 1000);
+  }
+  configureIdleOverlay(window.appConfig?.ui);
+
   host?.onConfigUpdated((cfg) => {
     if (cfg.changed === 'settings' && cfg.dialogues && interactions) {
       window.pet.pickLine = interactions.createPicker(interactions.presetGroups({ ...window.appConfig, ...cfg }));
@@ -1117,6 +1201,7 @@
       ui = cfg.ui;
       wheelEnabled = ui.allowWheelZoom === true;
       fpsLimit = normalizeFpsLimit(ui.fpsLimit);
+      configureIdleOverlay(ui);
       drawZones();
     }
     if ((cfg.changed === 'qInteraction' || cfg.changed === 'settings') && cfg.qInteraction) {

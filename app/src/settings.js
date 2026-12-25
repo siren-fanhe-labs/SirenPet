@@ -540,6 +540,65 @@
       $('flag-ui-replybubble').checked = uiCfg.replyBubble !== false;
       bubbleFontGroup.set(uiCfg.bubbleFont || 'cute');
       fpsLimitGroup.set(uiCfg.fpsLimit !== undefined ? String(uiCfg.fpsLimit) : '60');
+      const idleSel = $('ui-idle-action');
+      const idlePoolEl = $('ui-idle-pool');
+      const idlePoolWrap = $('ui-idle-pool-wrap');
+      const updateIdlePoolVisibility = () => {
+        if (idlePoolWrap && idleSel) {
+          idlePoolWrap.style.display = idleSel.value === '__random__' ? '' : 'none';
+        }
+      };
+      if (idleSel) {
+        const anims = Array.isArray(data && data.animations) ? data.animations : [];
+        idleSel.innerHTML = '<option value="__random__">随机动作</option>';
+        for (const a of anims) {
+          const opt = document.createElement('option');
+          opt.value = a;
+          opt.textContent = a;
+          idleSel.appendChild(opt);
+        }
+        const savedIdleAction = String(uiCfg.idleOverlayAction || '__random__');
+        idleSel.value = (savedIdleAction === '__random__' || anims.includes(savedIdleAction)) ? savedIdleAction : '__random__';
+        idleSel.onchange = updateIdlePoolVisibility;
+        updateIdlePoolVisibility();
+
+        if (idlePoolEl) {
+          const poolAnims = anims.filter((n) => !/idle/i.test(n));
+          const savedPool = Array.isArray(uiCfg.idleOverlayPool) && uiCfg.idleOverlayPool.length
+            ? new Set(uiCfg.idleOverlayPool)
+            : null;
+          idlePoolEl.innerHTML = '';
+          if (!poolAnims.length) {
+            idlePoolEl.innerHTML = '<span class="hint">当前模型暂无可随机动作</span>';
+          } else {
+            for (const name of poolAnims) {
+              const lbl = document.createElement('label');
+              lbl.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+              const cb = document.createElement('input');
+              cb.type = 'checkbox';
+              cb.value = name;
+              cb.checked = savedPool ? savedPool.has(name) : true;
+              const span = document.createElement('span');
+              span.textContent = name;
+              span.title = name;
+              span.style.cssText = 'overflow:hidden;text-overflow:ellipsis;';
+              lbl.appendChild(cb);
+              lbl.appendChild(span);
+              idlePoolEl.appendChild(lbl);
+            }
+          }
+          const btnAll = $('ui-idle-pool-all');
+          const btnNone = $('ui-idle-pool-none');
+          if (btnAll) btnAll.onclick = () => idlePoolEl.querySelectorAll('input[type="checkbox"]').forEach((c) => { c.checked = true; });
+          if (btnNone) btnNone.onclick = () => idlePoolEl.querySelectorAll('input[type="checkbox"]').forEach((c) => { c.checked = false; });
+        }
+      }
+      $('flag-ui-idle-overlay').checked = uiCfg.idleOverlayEnabled === true;
+      const idleIntEl = $('ui-idle-interval');
+      if (idleIntEl) {
+        const iv = Number(uiCfg.idleOverlayIntervalSec);
+        idleIntEl.value = Number.isFinite(iv) && iv >= 1 ? String(Math.round(iv)) : '20';
+      }
       $('flag-ui-face').checked = uiCfg.faceClick !== false;
       $('flag-ui-collar').checked = uiCfg.collarClick !== false;
       $('flag-ui-clickbubble').checked = uiCfg.clickBubble !== false;
@@ -735,6 +794,14 @@
         replyBubble: $('flag-ui-replybubble').checked,
         bubbleFont: bubbleFontGroup.get(),
         fpsLimit: Number(fpsLimitGroup.get()),
+        idleOverlayEnabled: $('flag-ui-idle-overlay').checked,
+        idleOverlayAction: ($('ui-idle-action') && $('ui-idle-action').value) || '__random__',
+        idleOverlayIntervalSec: Math.max(1, Math.min(3600, Math.round(Number(($('ui-idle-interval') && $('ui-idle-interval').value) || 20) || 20))),
+        idleOverlayPool: (() => {
+          const boxes = $('ui-idle-pool')?.querySelectorAll('input[type="checkbox"]');
+          if (!boxes || !boxes.length) return [];
+          return Array.from(boxes).filter((c) => c.checked).map((c) => c.value);
+        })(),
         faceClick: $('flag-ui-face').checked,
         collarClick: $('flag-ui-collar').checked,
         clickBubble: $('flag-ui-clickbubble').checked,
